@@ -103,3 +103,28 @@ def test_late_starts_take_the_lessons_seconds_from_the_captured_minute():
     # (the creep limit in the teacher's paced seconds, as expand_lesson_until's; the press is the teacher's own second)
     assert creep_lesson_until({**cfg, "lesson_time_scale": 0.5}, {"minute": 2.0}) == 240.0
     assert hunt_press_from({**cfg, "lesson_time_scale": 0.5}, {"minute": 2.0}) == 600.0
+
+
+def test_the_econ_masks_reach_the_actors_and_the_evaluation_games(tmp_path):
+    """--econ-masks (the hero rules' bits 1024 and 2048 too: rules of the agent's, so evaluation games play them): in the
+    actors' cfg, set by the actors' and play_one's processes from it, and in the evaluation worker's cfg from run.json."""
+    import json
+
+    from warcraftsim.fullgame import evalworker
+    from warcraftsim.fullgame import features as fx
+    assert "econ_masks" in _cfg_written() and '"econ_masks": args.econ_masks' in SRC
+    assert SRC.count('fx.set_econ_masks(cfg.get("econ_masks", 0))') >= 2  # (the actors' and a game process's)
+    worker = (paths.REPO_ROOT / "warcraftsim" / "fullgame" / "evalworker.py").read_text()
+    assert worker.count('fx.set_econ_masks(cfg.get("econ_masks", 0))') >= 2
+    run = tmp_path / "fgself-x"
+    run.mkdir()
+    config = {"runs": str(tmp_path), "map": "echo100", "step_seconds": "0.5", "max_minutes": "40.0", "races": "all",
+              "eval_checkpoints": "[]", "econ_masks": "4095"}
+    (run / "run.json").write_text(json.dumps({"config": config, "launch": {"argv": []}}))
+    cfg, _ = evalworker.run_config(run, "laptop", 4, "1")
+    assert cfg["econ_masks"] == 4095
+    try:
+        fx.set_econ_masks(cfg["econ_masks"])
+        assert fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP
+    finally:
+        fx.set_econ_masks(0)

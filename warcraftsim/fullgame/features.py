@@ -710,6 +710,13 @@ WISP_T = int.from_bytes(b"ewsp", "big")
 # count goes to the trees too within AUTO_GOLD_STEPS (play.BCAgent._gold_guard; the newest first). Other races, and the
 # bit off: as before
 GOLD_CAP = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 512 > 0
+# --econ-masks bits 1024 and 2048 (herorules.py; docs/proposals/weakness-analysis-2026-11-28.md, section 2: the policy's
+# heroes died 1.6 times a game, 53% with a town portal unused, 38% far from their army, a quarter of those to creeps): 1024
+# a hurt hero in a lost fight away from home reads its town portal to its nearest hall (HERO_ESCAPE: play.BCAgent.commands,
+# herorules.escapes), 2048 a hero's attack into a creep camp its group is not teacher.CREEP_MARGIN times stronger than is
+# not sent (CAMP_MASK: View.step's herorules.CreepMemory, play.BCAgent._into_camp). Rules of the agent's, no labels
+HERO_ESCAPE = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 1024 > 0
+CAMP_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 2048 > 0
 GOLD_CAP_WORKERS = {"human": int.from_bytes(b"hpea", "big"), "orc": int.from_bytes(b"opeo", "big")}
 GOLD_CAP_HALLS = {r: tuple(int.from_bytes(c.encode(), "big") for c in ECON_WORKERS[r][1]) for r in GOLD_CAP_WORKERS}
 GOLD_FULL, GOLD_SATURATED = MINE_WORKERS, 6  # (the second: teacher.SATURATED's, tests/unit/test_gold_cap.py)
@@ -754,10 +761,15 @@ def set_econ_masks(v) -> None:
     lower worker allowance (NE_LEAN), bits 8, 16, 32 the Detonate, repair and call to arms masks (View.chores), bit 64
     the orders the game refuses (FUTILE_MASK: View.futile; model.prune_allowed's morphed forms), bit 256 a harvester's
     right-click on a tree sent as the harvest order (TREE_HARVEST: play.BCAgent.commands), bit 512 human's and orc's
-    gold mines take 5 (GOLD_CAP: View.gold_full, play.BCAgent.commands)."""
+    gold mines take 5 (GOLD_CAP: View.gold_full, play.BCAgent.commands), bit 1024 a town portal escape (HERO_ESCAPE: a
+    hero below 35% of its hit points and falling, in a fight it is losing by the strength of what it sees within 900,
+    away from its halls, reads its town portal to the nearest hall: herorules.escapes, play.BCAgent._escapes), bit 2048
+    no lone hero into a stronger creep camp (CAMP_MASK: a hero's attack within 600 of a camp its group is not twice as
+    strong as, or stronger than the hero alone, is not sent: herorules.camp_blocked, play.BCAgent._into_camp). All races."""
     global ECON_MASK, REVIVE_RESERVE, NE_LEAN, DETONATE_MASK, REPAIR_MASK, MILITIA_MASK, FUTILE_MASK, BURROW_MASK
-    global TREE_HARVEST, GOLD_CAP
+    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK
     v = int(v or 0)
+    HERO_ESCAPE, CAMP_MASK = bool(v & 1024), bool(v & 2048)
     GOLD_CAP = bool(v & 512)
     TREE_HARVEST = bool(v & 256)
     BURROW_MASK = bool(v & 128)  # (bit 128: orc's burrows, View.chores and play.BCAgent)
@@ -2425,6 +2437,11 @@ class View:
             self.gold_workers(rows, t)                                   # gold workers every step; all full: no harvest)
             if avail is not None:
                 self.gold_full(avail)
+        if CAMP_MASK:  # (--econ-masks bit 2048: the creeps the agent knows, looked at every few steps; their camps are
+            mem = self.__dict__.get("creeps_known")  # read at a hero's attack order, play.BCAgent._into_camp)
+            if mem is None:
+                mem = self.creeps_known = _mod("herorules").CreepMemory()
+            mem.update(rows, player, t)
         if avail is not None and ORDER_MASKS & 2:  # (--order-masks 2: a toggle against its state, ordermasks.Toggles)
             tg = self.__dict__.get("toggles")
             if tg is None:
