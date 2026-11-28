@@ -280,3 +280,16 @@ Half the material shaping cost 99 rating points and net worth (`fgself-262`) cos
 **Outcomes (2026-11-27)**: idea 1 (the games play the average, `fgself-267`) holds the level to 81M, no climb, kept in the recipe; idea 3 (conditioned exploiters, `fgself-268`) +22 at 27M, -13 at 54M: not kept; idea 4 (HL-Gauss value, `fgself-270`) -107: not kept: 101 bins of 0.12 over [-6, 6] left the value ~10x less accurate than the scalar one, and the head's sharpening multiplied its pull on the trunk (grad norm x5). **A second try**, if any: finer bins over a narrower range (e.g. 201 over [-3.5, 3.5]) and the value's gradient into the trunk scaled down as the head sharpens (or a separate value network: the report's DNA/PPG variant). The five lesson fixes of the day (the camp lesson's heroes alone; audit 21) ran in 268 and 270 and are kept as fixes.
 
 **Correction (2026-11-27, the user: "i do think ratings have been climbing?")**: yes. Judged one by one, each change sat within the errors of its start, which I called a plateau; the best policies' line climbs all the same: `fgself-236`'s average 1,876 ±6 (2026-11-20) -> 252's 1,882 ±6 (11-24) -> the soup 1,909 ±8 (11-26, +33 ±10 over 236's: 3 standard errors) -> `fgself-260`'s 27-36M average 1,939 ±23 (the 10-layer network's best window). About +30-60 in a week, in steps smaller than one burst can prove alone; the best now sits level with the insane AI at -25% income (1,902 ±9). The -50% rung (2,538) is the far mark.
+
+## The weakness fixes, in runs (2026-11-28)
+
+From [the weakness analysis](weakness-analysis-2026-11-28.md), one change a run against `fgself-269`'s EMA at 27M (1,955 ±16):
+
+| Run | Change | Outcome |
+|---|---|---|
+| `fgself-271` | the gold-mine mask, human and orc (`--econ-masks 1023`) | level: 1,923 ±20, head to head 0.485; lumber banked; its first version miscounted militia and burrow choppers (fixed) |
+| `fgself-272` | the hero rules: the town portal escape at 35% and no lone hero into a stronger camp (`--econ-masks 3583`), bug finder 13, `--infer-past-stack 10` | escapes work, deaths moved home (1.32 -> 1.23 per 10 game minutes); stacked inference slower live; burst-272 at 27M |
+| next | the gold-mine mask again (the user: it should be good) + the later escape at 15% (bit 4096: the portal's cast makes the hero immune), `--econ-masks 8191`, without the stacked inference | from burst-272's winner |
+
+After those: the economy inputs (workers a mine, recent income), the camps as map knowledge, then the reward tests (lumber's float penalty, items at cost, experience at 0.1). Running beside them: bug finder 14 (the four masks' code, from 272's replays) and a second loss analysis (head-to-head losses between near-equal policies, undead, 272's losses to its control).
+

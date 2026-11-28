@@ -105,3 +105,11 @@ The user: "atm it doesn't creep, and often gets workers wrong (too many in goldm
 3. **The camps as map knowledge** (section 3, fix 1).
 
 After these, the cheap reward tests in this order: lumber's float penalty, items at cost, experience at 0.1 alone. No new lessons.
+
+## Outcomes (2026-11-28 evening)
+
+- **The gold-mine mask (`fgself-271`, `--econ-masks 1023`)**: it fired as meant (human 9.2 masked harvests a game, lumber a minute ~200 against 104), but the lumber it freed was banked (resources held x2.4-2.7, charged by the float penalty). Burst-271: its EMA 1,923 ±20 against the control's 1,955 ±16, head to head 0.485 (103 games), the raw 17-27M average 1,955 ±37: level, not proven worse. The version it ran miscounted choppers back from militia and burrows (bug finder 13 fixed it). It goes back in for the next run, the user's call ("the mining mask should be good").
+- **The hero rules (`fgself-272`, `--econ-masks 3583`)**: the escape fires and lands, 0.68 escapes a game with all home and 116 deaths within 30 s of ~2,200 escapes; ~8 lone camp attacks masked a game. Hero deaths per 10 game minutes fell only 1.32 -> 1.23. Deaths with a portal held went 0.72 -> 0.20, deaths without one 0.60 -> 1.03, at the hero's own hall 0.29 -> 0.48. The escaped hero comes home and dies there later, defending against the army that won the fight (the median there: the enemy's 11 army units against 3). Training head to head against the control 0.433 (238 games) at 20M; burst-272 decides.
+- **The escape's threshold**: the town portal's cast makes the hero immune (the user; 272's records agree, 9 deaths within 5.5 s of ~2,400 escapes), so the escape need only start before the death. Of 271's 9,799 deaths with a portal held, the share below the threshold 2 s or more before dying: 10%: 0.49, 15%: 0.71, 20%: 0.83, 35%: 0.96. Bit 4096 escapes below 15% instead of 35% (a1c30e0): the hero fights on longer and most deaths are still caught.
+- **Next**: the gold-mine mask with the later escape, `--econ-masks 8191`, from burst-272's winner. Then this note's remaining order: the economy inputs, the camps as map knowledge, the reward tests.
+
