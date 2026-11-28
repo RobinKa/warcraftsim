@@ -398,6 +398,7 @@ body.page-view .layout { grid-template-columns:1fr; }
 .ratings .rtable th, .ratings .rtable td { padding:3px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
 .ratings .rtable th:nth-child(2), .ratings .rtable td:nth-child(2) { text-align:left; } .ratings .rtable tr[data-run]:hover td { background:var(--panel2); cursor:pointer; }
 @media (max-width: 700px) { .ratings .rtable td:nth-child(7), .ratings .rtable th:nth-child(7) { display:none; } }
+.ratings .rtable td.byr { text-align:left; color:var(--muted); font-size:11.5px; } .ratings .rtable td.byr b { color:var(--text); font-weight:600; }
 body.page-view aside, body.page-view header .right { display:none; }
 body.page-view main { padding:18px 28px 40px; }
 .lineage .bar { display:flex; gap:12px; align-items:center; color:var(--muted); font-size:12px; margin-bottom:12px; flex-wrap:wrap; }
@@ -2925,6 +2926,13 @@ async function openRatings() {
   try { ui.ratings.data = await getJSON(ratingsUrl()); ui.ratings.fetched = Date.now(); } catch (e) { if (state.view === "ratings") m.innerHTML = `<div class="empty">no ratings: ${esc(e)}</div>`; return; }
   renderRatings();
 }
+// a pooled player's entries in the by_rules fit (ratings.py RULES_FROM): "plain" its games under the older rules, "r8191"
+// those under --econ-masks 8191; empty when it has only the plain one
+function byRules(D, name) {
+  const v = (D.by_rules || {})[name] || [];
+  if (!v.length || (v.length === 1 && !v[0].rules)) return "";
+  return v.map(e => `<span title="${e.games} games">${e.rules ? "r" + e.rules : "plain"} <b>${Math.round(e.rating)}</b>${e.se != null ? "±" + Math.round(e.se) : ""}</span>`).join(" · ");
+}
 function renderRatings() {
   const R = ui.ratings, D = R.data, m = document.getElementById("main");
   if (!D || state.view !== "ratings") return;
@@ -2944,12 +2952,13 @@ function renderRatings() {
     <div class="bar">${toggles}<label>at least <input id="rmin" type="number" min="1" value="${R.min}" style="width:4.5em"> games</label>
       <label><input type="checkbox" id="rall" ${R.all ? "checked" : ""}> all ${shown.length}</label>
       <label>sort by <select id="rsort">${Object.entries(RATING_SORTS).map(([k, [label]]) => `<option value="${k}" ${R.sort === k ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
+    <p class="sub">The last column is a second fit: a run's rules from <code>--econ-masks</code> 512 on (the gold-mine cap, the hero rules, …) apply to every policy its games play, both sides of a head-to-head game alike, so there each policy's games under each rule set are a player of their own ("r8191"; "plain": the older rules), linked by the AI's players. The ranking and the decisions use the pooled rating.</p>
     <p class="sub" style="margin:8px 0 4px"><b style="color:var(--text)">Over time.</b> Every policy shown, left to right in the order it first played (evenly spaced, not to scale), at its ${vname}; thin lines: 95% intervals. The line is the best ${vname} so far: it rises only where a policy beats every one before it (ringed). Dashed: the built-in AI's players. Sort by an end of the interval to plot that end.</p>
     <div class="rplot" id="rtime"></div>
     <div class="rplot" id="rplot"></div><div class="tip" id="rtip"></div>
-    <table class="rtable"><tr><th title="the rank by rating, and its 95% interval (ratings drawn from their uncertainty)">rank (95%)</th><th>policy</th><th data-sort="rating">rating</th><th>95% <span data-sort="low">low</span> – <span data-sort="high">high</span></th><th data-sort="games">games</th><th>score</th><th data-sort="last">last played</th></tr>
+    <table class="rtable"><tr><th title="the rank by rating, and its 95% interval (ratings drawn from their uncertainty)">rank (95%)</th><th>policy</th><th data-sort="rating">rating</th><th>95% <span data-sort="low">low</span> – <span data-sort="high">high</span></th><th data-sort="games">games</th><th>score</th><th data-sort="last">last played</th><th title="a second fit: the policy's games under each rule set (--econ-masks from 512 on: the gold-mine cap, the hero rules, ...) rated as a player of its own; the decisions use the pooled rating">by rule set</th></tr>
     ${rows.map((p, i) => `<tr data-run="${esc(p.run || "")}" data-i="${i}"${p.last && Date.now() / 1000 - p.last > 86400 && p.kind !== "anchor" ? ` style="opacity:.55" title="not played for a day or more: rated under older rules (the gauntlet replays the top ones)"` : ""}><td>${rankText(ranks.get(p.name))}</td><td><i style="background:${RATING_KINDS[p.kind][1]}"></i>${esc(p.name)}</td>
-      <td><b>${Math.round(p.rating)}</b></td><td>${ci(p)}</td><td>${p.games}</td><td>${(100 * p.score).toFixed(0)}%</td><td>${date(p.last)}</td></tr>`).join("")}</table></div>`;
+      <td><b>${Math.round(p.rating)}</b></td><td>${ci(p)}</td><td>${p.games}</td><td>${(100 * p.score).toFixed(0)}%</td><td>${date(p.last)}</td><td class="byr">${byRules(D, p.name)}</td></tr>`).join("")}</table></div>`;
   // the plot: one row per policy, its rating a dot, its 95% interval a line; the anchor's rating a dashed line
   const W = Math.max(320, m.querySelector(".ratings").clientWidth), rowH = 18, padL = Math.min(190, W * 0.38), padR = 16, top = 22;
   const lo = Math.min(...rows.map(p => p.rating - 1.96 * (p.se || 0))), hi = Math.max(...rows.map(p => p.rating + 1.96 * (p.se || 0)));

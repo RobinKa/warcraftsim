@@ -34,7 +34,8 @@ EQUAL = "insane AI, equal income"
 ANCHOR_RATING = 1500.0
 SCALE = 400.0 / math.log(10.0)  # Elo points per unit of log-strength
 PRIOR_GAMES = 1.0  # each player's virtual tie against the anchor: finite ratings for a few games
-CACHE = ".ratings-cache-v10.json"  # (v2: the "+shops" players; v3: Echo Isles runs only, hours from the creation; v4: the
+CACHE = ".ratings-cache-v11.json"  # (v11, 2026-11-28: "pairs_r", the same games with each policy split by the rule set its
+# folder played under, RULES_FROM; v2: the "+shops" players; v3: Echo Isles runs only, hours from the creation; v4: the
 # pairs' games by the hour they were played; v5: games at the doubled income against EQUAL; v6: no games of a policy
 # with the composition kinds' inputs played by a run without them, blind). Every game counts alike, however old (the user, 2026-10-25: a decay could
 # lose a good past policy); the top rated ones are played anew under today's rules by the evaluation worker's gauntlet
@@ -57,6 +58,12 @@ _HANDICAP = re.compile(r"\(real, agent -(\d+)%\)")  # (selfplay --eval-handicap'
 # "fgself-238 h3" (a run's policy in its hour 3), each with " +shops", " +z", " +zg" or " +human" after it or not
 _POLICY = re.compile(r"(?P<run>[\w.-]+?)(?:/(?P<steps>\d+)| avg (?P<avg>[\w.-]+)| h(?P<hour>\d+))(?P<variant> \+\w+)?")
 RACES = ("human", "orc", "undead", "nightelf")
+# the rule sets (the user, 2026-11-28: "show both ratings", deciding on the pooled one): --econ-masks bits from 512 on (the
+# gold-mine cap, the hero rules, ...) change how every policy in a folder plays, both sides of its head-to-head games
+# alike (loss analysis 2), so the pooled table mixes a policy's games under different rules. The second fit, by_rules,
+# rates a policy's games in a folder with such bits as a player of its own, "<name> @r<econ masks>"; the AI's players
+# (the anchor, the rungs) stay one, and link the rule sets
+RULES_FROM = 512
 BURST = "burst.json"  # (a burst's {"current": the checkpoint it plays as "current", ...}: scripts/burst_prep.py)
 # a checkpoint the evaluation worker's gauntlet plays for a run's policy by the hour ("fgself-102/11882922" for
 # "fgself-102 h2": the run's last checkpoint saved in that hour), written by scripts/remote_eval.py: its games count
@@ -117,6 +124,20 @@ def _inverse_diagonal(A):
         A[k], A[:, k] = row, -col / p
         A[k, k] = 1.0 / p
     return np.diag(A).copy()
+
+
+def _rules(v) -> int:
+    """A folder's rule set for by_rules: its --econ-masks when any bit from RULES_FROM on is set, else 0 (the plain name)."""
+    try:
+        m = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return m if m >= RULES_FROM else 0
+
+
+def ruled(name: str, rules: int) -> str:
+    """A player's name in the by_rules fit: a policy's with " @r<rules>" under a rule set; the AI's players as they are."""
+    return name if not rules or kind_of(name) in ("anchor", "ai", "heuristic") else f"{name} @r{rules}"
 
 
 def kind_of(name: str) -> str:
@@ -214,6 +235,7 @@ class Ratings:
         self.state.setdefault("played", {})  # policy -> the folder that played -> opponent -> [won, tied, lost]
         self.state.setdefault("races", {})  # policy -> an AI opponent -> "its race/the AI's" -> [won, tied, lost]
         self.state.setdefault("dirs", {})  # folder -> {"games", "first", "last"} of its rated games
+        self.state.setdefault("pairs_r", {})  # "a\tb" (a < b; ruled names) -> [a's wins, b's wins, ties]: by_rules
 
     def _facts(self, d: Path) -> dict | None:
         """What the scan needs of a folder's run.json, read again only when the file changed: whether its evaluation
@@ -237,7 +259,8 @@ class Ratings:
                    # (a resume resets "started": every game before it had clamped into h0; audit 4)
                    "created": float(meta.get("created") or meta.get("started") or 0.0),
                    "start": self._named(meta.get("init_from") or inputs.get("start_weights")),
-                   "anchor": self._named(inputs.get("init") or c.get("init")), "burst": None}
+                   "anchor": self._named(inputs.get("init") or c.get("init")), "burst": None,
+                   "rules": _rules(c.get("econ_masks"))}
             if stamp[1]:
                 try:  # (an evaluation burst: its current policy by the checkpoint it plays, its listed ones)
                     b = json.loads((d / BURST).read_text())
@@ -332,6 +355,7 @@ class Ratings:
                         if pair is not None:
                             self._add(pair, float(row.get("outcome", 0.0)), float(row.get("time", 0.0)), d.name,
                                       f"{row.get('race') or '?'}/{row.get('opponent_race') or '?'}")
+                            self._add_ruled(pair, float(row.get("outcome", 0.0)), facts.get("rules", 0))
                             changed = True
                     self.state["files"][key] = at
                     time.sleep(0.001)  # (a pause for the dashboard's requests: this thread holds the GIL while parsing)
@@ -406,6 +430,15 @@ class Ratings:
             self.state["races"].setdefault(a, {}).setdefault(b, {}).setdefault(races, [0, 0, 0])[res] += 1
         d = self.state["dirs"].setdefault(run, {"games": 0, "first": t, "last": t})
         d["games"], d["first"], d["last"] = d["games"] + 1, min(d["first"], t), max(d["last"], t)
+
+    def _add_ruled(self, pair: tuple[str, str], outcome: float, rules: int) -> None:
+        """The same game for the by_rules fit: each policy named by the folder's rule set (ruled)."""
+        a, b = ruled(pair[0], rules), ruled(pair[1], rules)
+        flip = b < a
+        w = self.state["pairs_r"].setdefault(f"{b}\t{a}" if flip else f"{a}\t{b}", [0, 0, 0])
+        won = outcome > 0 if not flip else outcome < 0
+        lost = outcome < 0 if not flip else outcome > 0
+        w[0 if won else 1 if lost else 2] += 1
 
     def _view(self) -> dict:
         """What the pages read, made after a scan (plain data of its own: read without the lock): {"table": the fit,
@@ -485,6 +518,22 @@ class Ratings:
             m = merged.setdefault((a, b), [0, 0, 0])
             m[0], m[1], m[2] = m[0] + wa, m[1] + wb, m[2] + ties
         pairs = [((a, b), v) for (a, b), v in merged.items()]
+        out = self._fit(pairs, meta=True)
+        by_rules: dict[str, list[dict]] = {}  # (the second fit: a pooled player -> its entries by rule set)
+        for p in self._fit([((k.split("\t")[0], k.split("\t")[1]), v) for k, v in self.state["pairs_r"].items()]):
+            base, _, r = p["name"].partition(" @r")
+            if kind_of(base) in ("anchor", "ai", "heuristic"):
+                continue
+            by_rules.setdefault(base, []).append({"rules": int(r) if r else 0, **{k: p[k] for k in ("rating", "se", "games")}})
+        for v in by_rules.values():
+            v.sort(key=lambda e: e["rules"])
+        self._table = {"players": out, "games": sum(sum(v) for _, v in pairs), "pairs": len(pairs),
+                       "anchor": ANCHOR, "anchor_rating": ANCHOR_RATING, "updated": time.time(), "by_rules": by_rules}
+        return self._table
+
+    def _fit(self, pairs: list, meta: bool = False) -> list[dict]:
+        """The Bradley-Terry fit of `pairs` ([((a, b), [a's wins, b's wins, ties])]) -> the players, best first; `meta`:
+        with their records' run, kind and times (the pooled table's)."""
         names = sorted({p for (a, b), _ in pairs for p in (a, b)} | {ANCHOR})
         ix = {n: i for i, n in enumerate(names)}
         n = len(names)
@@ -534,7 +583,7 @@ class Ratings:
         for i, name in enumerate(names):
             info = sum(g * gamma[i] * gamma[j] / (gamma[i] + gamma[j]) ** 2 for j, g in nbr[i])
             v = var.get(i, 1.0 / max(info, 1e-12))
-            m = self.state["meta"].get(name, {"run": "", "kind": "anchor", "first": 0, "last": 0})
+            m = self.state["meta"].get(name, {"run": "", "kind": "anchor", "first": 0, "last": 0}) if meta else {}
             if name.startswith(ANCHOR + " vs -"):  # (a handicap rung, "insane AI vs -50%": the AI's, not a run's policy;
                 m = {**m, "run": "", "kind": "ai"}  # the page had drawn it as a run's current policy, in green)
             pol = policy_of(name)
@@ -545,9 +594,7 @@ class Ratings:
                         "games": count[i], "score": round((wins[i] - 0.5 * PRIOR_GAMES * (1 if i != anchor else n - 1))
                                                           / max(count[i], 1), 3), **m})  # (the prior's ties out)
         out.sort(key=lambda r: -r["rating"])
-        self._table = {"players": out, "games": sum(sum(v) for _, v in pairs), "pairs": len(pairs),
-                       "anchor": ANCHOR, "anchor_rating": ANCHOR_RATING, "updated": time.time()}
-        return self._table
+        return out
 
 
 def background(r: Ratings, every: float = 300.0) -> None:
