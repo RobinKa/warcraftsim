@@ -1,0 +1,245 @@
+"""Two hero rules of the agent's (selfplay --econ-masks bits 1024 and 2048; docs/proposals/weakness-analysis-2026-11-28.md,
+section 2, "The hero fixes, from the records"). Rules as the masks are, no labels and nothing in the teacher: the agent
+(play.BCAgent.commands) sends what the policy chose but where a rule says otherwise, in training and evaluation games alike.
+
+fgself-271's training games' hero-death records (the rows' hero_deaths, 17,159 deaths): 1.6 hero deaths a game, 53% with
+a town portal unused; 38% more than 1,500 from the player's army, about a quarter of those to creeps (forest troll
+berserkers, ogre magi, ogre maulers, forest troll trappers) the policy never meant to fight. Of the deaths with a portal
+held, 52% had first fallen below ESCAPE_HP 6 s or more before the death (time for its 5 s cast; 61% at 0.45).
+
+Bit 1024, a town portal escape (escapes): a living hero of the player's holding a town portal reads it to the player's
+nearest finished hall when all of these hold: its hit points below ESCAPE_HP of its maximum and lower than ESCAPE_FALL_S
+before; the fight around it lost, the strength (teacher._power: Lanchester's hit points x damage a second) of what the
+player sees of the other player's and the creeps' units within ESCAPE_NEAR above ESCAPE_MARGIN times the player's own
+there (the hero too; no workers, buildings only that attack: towers); no hall of the player's within ESCAPE_HOME (not
+home already); no escape of that hero's in the last ESCAPE_GAP_S, and no portal cast under way. The use replaces the
+policy's order to the hero that step, and the policy's orders wait out the cast (BCAgent.committed: shopitems.
+PORTAL_STEPS, as a portal the policy reads). The game takes a point near a structure of the player's
+(shopitems.PORTAL_NEAR; the jump measured in scripts/shop_items_probe.py): the hall's own place.
+
+Bit 2048, no lone hero into a stronger camp (CreepMemory, camp_blocked): a hero's attack (attack-move on a point, an
+attack or a right-click on another player's or a creep's unit, an attack-move at a remembered enemy) whose point is within
+CAMP_ORDER_NEAR of a creep camp's centre is not sent while the hero's group (it and the player's units within
+teacher.ESCORT of it that fight) is not teacher.CREEP_MARGIN times the camp's strength, or while the hero is alone (no
+army unit of the player's within ESCORT: teacher._army_of) and the camp is stronger than the hero itself. The camps are
+the creeps the agent knows (CreepMemory): the map's at its first look (a player knows the map's camps, as the heuristic
+player's camps_of), each as it last saw it; one it sees dead, or whose place a unit of the player's stands near while it
+sees no creep there, is gone (as the heuristic player's "camps found empty").
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from . import features as fx
+from . import teacher as tc
+
+CREEP_OWNER = 12  # (neutral hostile)
+ILLUSION, LOADED, HIDDEN = 512, 32, 16  # (UnitFlags)
+PORTAL = int.from_bytes(b"stwp", "big")
+HALL_CODES = fx.codes(int.from_bytes(c.encode(), "big") for c in tc.HALLS_ALL)
+
+# --econ-masks bit 1024 (escapes)
+ESCAPE_HP = 0.35  # (its hit points' share below this)
+ESCAPE_FALL_S = 2.0  # (and lower than this many seconds before)
+ESCAPE_NEAR = 900.0  # (the fight: the units this near the hero; teacher.FIGHT_NEAR)
+ESCAPE_MARGIN = 1.5  # (lost: the enemy's strength above this times its own side's, the weakness analysis' fix 2)
+ESCAPE_HOME = 1200.0  # (a hall of the player's this near: home already; GOLD_HALL_NEAR's)
+ESCAPE_GAP_S = 30.0  # (one escape of a hero's in so many seconds)
+LAND_SLACK = 4  # (an escape landed: the hero within ESCAPE_HOME of its hall by PORTAL_STEPS and this many steps on)
+
+# --econ-masks bit 2048 (CreepMemory, camp_blocked)
+CAMP_ORDER_NEAR = 600.0  # (an attack's point this near a camp's centre goes into the camp)
+CREEP_LOOK = 4  # (the creeps looked at every 4 steps, 2 s, and at a hero's attack order near a camp)
+CREEP_GONE_LOOK = 4  # (and every 4th look, 8 s, or a forced one, whether those it does not see are gone)
+CREEP_GONE_NEAR = 400.0  # (a unit of the player's this near a known creep's place and the creep not seen: gone)
+CAMP_QUICK = CAMP_ORDER_NEAR + 300.0  # (an attack's point farther than this from every camp known: not looked again)
+
+
+def _towers_only(units: np.ndarray) -> np.ndarray:
+    """The rows of `units` that fight: no worker, a building only one that attacks (a tower: the game's damage table)."""
+    fl = units[:, fx.C_FLAGS]
+    keep = fl & fx.WORKER == 0
+    for j in np.flatnonzero(keep & (fl & fx.STRUCTURE > 0)).tolist():
+        keep[j] = tc._dps(int(units[j, fx.C_TYPE]), 0) > 0
+    return units[keep]
+
+
+def local_fight(rows: np.ndarray, player: int, x: float, y: float, near: float = ESCAPE_NEAR) -> tuple[float, float]:
+    """The player's strength within `near` of (x, y) and the enemy's there it sees (teacher._power): the player's units
+    that fight (no illusion), the other player's and the creeps' that the player sees (illusions too: the player can't
+    tell them). No worker, no unit inside a mine, a burrow or a transport, a building only a tower."""
+    fl = rows[:, fx.C_FLAGS]
+    d2 = (rows[:, fx.C_X] - x) ** 2 + (rows[:, fx.C_Y] - y) ** 2
+    live = rows[(d2 <= near * near) & (fl & (fx.DEAD | fx.WORKER | HIDDEN | LOADED) == 0)]
+    owner, lf = live[:, fx.C_OWNER], live[:, fx.C_FLAGS]
+    own = live[(owner == player) & (lf & ILLUSION == 0)]
+    seen = (live[:, fx.C_VIS] >> player) & 1 == 1
+    enemy = live[((owner == 1 - player) | (owner == CREEP_OWNER)) & seen]
+    return tc._power(_towers_only(own)), tc._power(_towers_only(enemy))
+
+
+def hp_before(past, t: int, steps: int):
+    """A hero's hit points at the latest of its rows `steps` steps or more before step t (`past`: its rows, oldest
+    first: play.BCAgent._watch_heroes'), or None: none so old."""
+    for r in reversed(past or ()):
+        if r[fx.C_STEP] <= t - steps:
+            return r[fx.C_HP]
+    return None
+
+
+def escapes(rows: np.ndarray, player: int, t: int, step_s: float, history: dict, escaped: dict,
+            casting: dict) -> list[tuple[int, int, float, float]]:
+    """--econ-masks bit 1024: the player's heroes that read their town portal this step (the module's docstring) ->
+    [(hero id, its portal's slot, the hall's x, y)]. `history`: hero -> its rows of the last seconds (the hit points
+    before); `escaped`: hero -> the step of its last escape; `casting`: hero -> the step its portal's cast ends. Only a
+    hurt hero holding a portal costs more than a look at its row."""
+    heroes = fx.own_heroes(rows, player)  # (living; none without item columns)
+    if not heroes:
+        return []
+    fall = max(1, int(round(ESCAPE_FALL_S / max(step_s, 1e-3))))
+    gap = int(round(ESCAPE_GAP_S / max(step_s, 1e-3)))
+    out = []
+    halls = None
+    for h in heroes:
+        if h[fx.C_HP] >= ESCAPE_HP * h[fx.C_MAXHP] or h[fx.C_FLAGS] & (ILLUSION | LOADED | HIDDEN):
+            continue
+        items = h[fx.C_ITEM0:fx.C_ITEM0 + 6]
+        if PORTAL not in items:
+            continue
+        hid = h[fx.C_ID]
+        if t - escaped.get(hid, -gap) < gap or casting.get(hid, 0) > t:
+            continue
+        before = hp_before(history.get(hid), t, fall)
+        if before is None or h[fx.C_HP] >= before:
+            continue
+        if halls is None:
+            own = fx.own_alive(rows, player)
+            halls = own[fx.isin(own[:, fx.C_TYPE], HALL_CODES)]
+        if not len(halls):
+            continue
+        d = np.hypot(halls[:, fx.C_X] - h[fx.C_X], halls[:, fx.C_Y] - h[fx.C_Y])
+        if d.min() <= ESCAPE_HOME:
+            continue
+        done = np.flatnonzero(halls[:, fx.C_FLAGS] & fx.CONSTRUCTING == 0)
+        if not len(done):
+            continue
+        k = int(done[np.argmin(d[done])])
+        mine, theirs = local_fight(rows, player, float(h[fx.C_X]), float(h[fx.C_Y]))
+        if theirs <= ESCAPE_MARGIN * mine:
+            continue
+        out.append((hid, items.index(PORTAL), float(halls[k, fx.C_X]), float(halls[k, fx.C_Y])))
+    return out
+
+
+class CreepMemory:
+    """--econ-masks bit 2048: the creeps the agent knows. `known`: creep id -> [x, y, type, hit points, damage a second]
+    (x, y: where it was first known, its camp's place; hit points as last seen). The map's creeps at the first look with
+    any (a player knows the map's camps); then each step of a look (every CREEP_LOOK steps, or forced): the creeps it
+    sees update theirs (one dead: gone; one new: known), and (every CREEP_GONE_LOOK-th look, or forced) one it does not
+    see while a unit of the player's stands within CREEP_GONE_NEAR of its place is gone."""
+    __slots__ = ("known", "at", "full_at", "looks", "started", "_labels", "_camps")
+
+    def __init__(self):
+        self.known: dict[int, list] = {}
+        self.at, self.full_at, self.looks, self.started = -(10 ** 9), -(10 ** 9), 0, False
+        self._labels = self._camps = None
+
+    @staticmethod
+    def _entry(x, y, ty, hp) -> list:
+        return [x, y, ty, hp, tc._dps(int(ty), 0)]
+
+    def update(self, rows: np.ndarray, player: int, t: int, force: bool = False) -> None:
+        if t == self.at and (not force or self.full_at == t):  # (a forced look after this step's plain one: its
+            return                                                # gone check yet)
+        if not force and 0 <= t - self.at < CREEP_LOOK:
+            return
+        self.looks += t != self.at
+        self.at = t
+        cr = rows[rows[:, fx.C_OWNER] == CREEP_OWNER]
+        known = self.known
+        if not self.started:
+            live = cr[cr[:, fx.C_FLAGS] & (fx.DEAD | fx.STRUCTURE) == 0]
+            if not len(live):
+                return
+            for i, x, y, ty, hp in live[:, [fx.C_ID, fx.C_X, fx.C_Y, fx.C_TYPE, fx.C_HP]].tolist():
+                known[i] = self._entry(x, y, ty, hp)
+            self.started, self._camps = True, None
+            return
+        vis = cr[(cr[:, fx.C_VIS] >> player) & 1 == 1]
+        seen, changed = set(), False
+        for i, x, y, ty, hp, fl in vis[:, [fx.C_ID, fx.C_X, fx.C_Y, fx.C_TYPE, fx.C_HP, fx.C_FLAGS]].tolist():
+            if fl & fx.DEAD:
+                changed |= known.pop(i, None) is not None
+            elif not fl & fx.STRUCTURE:
+                seen.add(i)
+                k = known.get(i)
+                if k is None:
+                    known[i], changed = self._entry(x, y, ty, hp), True
+                elif k[3] != hp:
+                    k[3], changed = hp, True
+        full = force or self.looks % CREEP_GONE_LOOK == 0
+        if full:
+            self.full_at = t
+        rest = [i for i in known if i not in seen] if full else ()
+        if rest:
+            own = fx.own_alive(rows, player)
+            if len(own):
+                at = np.asarray([known[i][:2] for i in rest], np.float64)
+                eyes = own[:, [fx.C_X, fx.C_Y]].astype(np.float64)
+                d2 = ((at[:, None, :] - eyes[None, :, :]) ** 2).sum(2).min(1)
+                for j in np.flatnonzero(d2 < CREEP_GONE_NEAR ** 2).tolist():
+                    del known[rest[j]]
+                    changed = True
+        if changed:
+            self._camps = None
+
+    def camps(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The known creeps' camps (teacher._camps: single link at CAMP_JOIN, on their places) -> their centres' x, y
+        and strengths (teacher._power's hit points x damage a second / 1000, as the teacher's camp table)."""
+        if self._camps is not None:
+            return self._camps
+        ids = tuple(self.known)
+        if not ids:
+            e = np.zeros(0)
+            self._camps = (e, e, e)
+            return self._camps
+        v = np.asarray([self.known[i] for i in ids], np.float64)
+        if self._labels is None or self._labels[0] != ids:  # (the camps' members: only while the creeps known stay)
+            xy = np.zeros((len(ids), fx.C_Y + 1))
+            xy[:, fx.C_X], xy[:, fx.C_Y] = v[:, 0], v[:, 1]
+            label = tc._camps(xy)
+            self._labels = (ids, label)
+        label = self._labels[1]
+        n = int(label.max()) + 1
+        size = np.maximum(np.bincount(label, minlength=n), 1)
+        self._camps = (np.bincount(label, v[:, 0], n) / size, np.bincount(label, v[:, 1], n) / size,
+                       np.bincount(label, np.maximum(v[:, 3], 0), n) * np.bincount(label, v[:, 4], n) / 1000.0)
+        return self._camps
+
+    def near(self, x: float, y: float, reach: float = CAMP_QUICK) -> bool:
+        """Whether a camp known (as last looked) has its centre within `reach` of (x, y): the quick look first."""
+        cx, cy, _ = self.camps()
+        return bool(len(cx)) and bool(((cx - x) ** 2 + (cy - y) ** 2 <= reach * reach).any())
+
+
+def camp_blocked(memory: CreepMemory, rows: np.ndarray, player: int, hero: np.ndarray, x: float, y: float) -> bool:
+    """--econ-masks bit 2048: whether a hero's attack at (x, y) goes into a creep camp too strong for it. The camp: the
+    strongest known with its centre within CAMP_ORDER_NEAR of the point. Too strong: the hero's group (it and the
+    player's units within ESCORT of it that fight, no building or worker) under CREEP_MARGIN times the camp's strength,
+    or no army unit of the player's within ESCORT (teacher._army_of) and the camp stronger than the hero itself."""
+    cx, cy, power = memory.camps()
+    if not len(cx):
+        return False
+    hit = (cx - x) ** 2 + (cy - y) ** 2 <= CAMP_ORDER_NEAR ** 2
+    if not hit.any():
+        return False
+    camp = float(power[hit].max())
+    own = fx.own_alive(rows, player)
+    hx, hy = float(hero[fx.C_X]), float(hero[fx.C_Y])
+    close = own[(own[:, fx.C_X] - hx) ** 2 + (own[:, fx.C_Y] - hy) ** 2 < tc.ESCORT ** 2]
+    fl = close[:, fx.C_FLAGS]
+    group = close[(fl & (fx.STRUCTURE | fx.WORKER | ILLUSION | LOADED | HIDDEN) == 0)]
+    if tc._power(group) < tc.CREEP_MARGIN * camp:
+        return True
+    return not len(tc._army_of(close)) and tc._power(np.asarray(hero).reshape(1, -1)) < camp

@@ -3276,6 +3276,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             "gold_full_lumber": getattr(bots[side], "gold_full_lumber", 0),
             "gold_full_steps": getattr(bots[side].view, "gold_full_steps", 0)}
            if side in bots and fx.GOLD_CAP and races[side] in fx.GOLD_CAP_WORKERS else {}),
+        # (--econ-masks bits 1024, 2048: town portal escapes sent and landed, heroes' attacks into too strong camps not sent)
+        **(bots[side].hero_rule_counts() if side in bots and (fx.HERO_ESCAPE or fx.CAMP_MASK) else {}),
         # (each of the learner's hero deaths: play.BCAgent._hero_death's record; logging only)
         **({"hero_deaths": bots[side].hero_deaths} if side in bots and getattr(bots[side], "hero_deaths", None) else {}),
         # (--order-masks 2: the toggle classes the view's mask turned off, summed over the game's steps)
@@ -6076,7 +6078,20 @@ def main(argv: list[str] | None = None) -> int:
                     "mine's hall instead (one chopping already: nothing); the harvest order class is masked while every "
                     "mine a hall of the player's works is full; a worker the computer slot's engine sends to a full "
                     "mine by itself (a new or idle one) goes to the trees too. Episode rows: gold_full_masked, "
-                    "gold_full_engine, gold_full_lumber, gold_full_steps")
+                    "gold_full_engine, gold_full_lumber, gold_full_steps. Bits 1024 and 2048 (herorules.py; the weakness "
+                    "analysis' hero-death records: 1.6 deaths a game, 53%% with a town portal unused, 38%% far from the "
+                    "army, a quarter of those to creeps), all races. 1024 (features.HERO_ESCAPE), a town portal escape: "
+                    "a hero holding a portal, below 35%% of its hit points and lower than 2 s before, in a fight it is "
+                    "losing (the strength, teacher._power, of the enemy and creep units it sees within 900 above 1.5 "
+                    "times its own side's there) with no hall of the player's within 1,200, reads the portal to its "
+                    "nearest finished hall, at most once in 30 s; it replaces the policy's order to the hero, whose "
+                    "orders then wait out the cast. 2048 (features.CAMP_MASK), no lone hero into a stronger camp: a "
+                    "hero's attack (attack-move, attack, a right-click on an enemy or a creep) within 600 of a creep "
+                    "camp's centre is not sent while the hero and the player's units within teacher.ESCORT are not "
+                    "teacher.CREEP_MARGIN times the camp's strength, or the hero has no army near and the camp is "
+                    "stronger than it (the camps: the map's creeps at the first look, then as the agent sees them). "
+                    "Episode rows: tp_escapes, tp_escapes_home (the hero by its hall after the cast), "
+                    "hero_camp_masked; a hero death within 30 s of an escape has escape_s")
     ap.add_argument("--order-masks", type=int, default=0, help="orders the game refuses, masked (ordermasks.py; bug "
                     "finder 10: fgself-225's refused orders). Bit 1: a unit-target spell's or ability's target only on "
                     "the entities its AbilityData targs1 lets it take (its side, the caster itself, a building, air or "
