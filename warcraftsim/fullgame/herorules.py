@@ -63,6 +63,11 @@ CREEP_LOOK = 4  # (the creeps looked at every 4 steps, 2 s, and at a hero's atta
 CREEP_GONE_LOOK = 4  # (and every 4th look, 8 s, or a forced one, whether those it does not see are gone)
 CREEP_GONE_NEAR = 400.0  # (a unit of the player's this near a known creep's place and the creep not seen: gone)
 CAMP_QUICK = CAMP_ORDER_NEAR + 300.0  # (an attack's point farther than this from every camp known: not looked again)
+# DIED_UNSEEN (bug finder 14): the harness reports a dead unit but a hero in one observation's rows and drops it at the
+# next (w3sim.j W3S_EnumAdd's prune), so with a look every CREEP_LOOK steps 3 of 4 creeps killed in view were never seen
+# dead: kept at their last hit points until a unit of the player's stood within CREEP_GONE_NEAR of each one's place at a
+# full look. A creep the player saw at the look before with no row now has died since: gone (one that vanished out of
+# sight stays as it was last seen)
 SETUP_STEPS = 2  # (the harness sets a game up with step 0's commands, after the first look: --scenarios' ClearCreeps at
 # the naturals (natural, base2, dry) and a late start's RemoveUnit of the creeps its captured game had killed, ~8 of Echo
 # Isles' ~70 in fgself-201's states, ~38 in the people's. A removed creep has no row, so no death of it is ever seen,
@@ -154,13 +159,14 @@ class CreepMemory:
     any (a player knows the map's camps); then each step of a look (every CREEP_LOOK steps, or forced): the creeps it
     sees update theirs (one dead: gone; one new: known), and (every CREEP_GONE_LOOK-th look, or forced) one it does not
     see while a unit of the player's stands within CREEP_GONE_NEAR of its place is gone. The first look from step
-    SETUP_STEPS on forgets the creeps with no row (the game's setup removed them: `setup`, done)."""
-    __slots__ = ("known", "at", "full_at", "looks", "started", "setup", "_labels", "_camps")
+    SETUP_STEPS on forgets the creeps with no row (the game's setup removed them: `setup`, done), and every look the
+    ones it saw at the look before (`in_view`) with no row now (died between the looks: DIED_UNSEEN)."""
+    __slots__ = ("known", "at", "full_at", "looks", "started", "setup", "in_view", "_labels", "_camps")
 
     def __init__(self):
         self.known: dict[int, list] = {}
         self.at, self.full_at, self.looks, self.started = -(10 ** 9), -(10 ** 9), 0, False
-        self.setup = False
+        self.setup, self.in_view = False, set()
         self._labels = self._camps = None
 
     @staticmethod
@@ -185,10 +191,11 @@ class CreepMemory:
             self.started, self._camps, self.setup = True, None, t >= SETUP_STEPS
             return
         seen, changed = set(), False
-        if not self.setup and t >= SETUP_STEPS:  # (the creeps the game's setup removed: no row, SETUP_STEPS)
-            self.setup = True
+        setup = not self.setup and t >= SETUP_STEPS  # (the creeps the game's setup removed: no row, SETUP_STEPS)
+        self.setup |= setup
+        if setup or self.in_view:  # (and one in view at the last look with no row now: died since, DIED_UNSEEN)
             have = set(cr[:, fx.C_ID].tolist())
-            for i in [i for i in known if i not in have]:
+            for i in [i for i in known if i not in have and (setup or i in self.in_view)]:
                 del known[i]
                 changed = True
         vis = cr[(cr[:, fx.C_VIS] >> player) & 1 == 1]
@@ -202,6 +209,7 @@ class CreepMemory:
                     known[i], changed = self._entry(x, y, ty, hp), True
                 elif k[3] != hp:
                     k[3], changed = hp, True
+        self.in_view = seen
         full = force or self.looks % CREEP_GONE_LOOK == 0
         if full:
             self.full_at = t

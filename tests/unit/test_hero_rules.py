@@ -411,18 +411,36 @@ def test_creeps_the_setup_removed_are_gone():
     look from step SETUP_STEPS on, a creep known with no row is gone; later, an unseen one with no row stays known."""
     fx.set_econ_masks(2048)
     bot = _bot()
-    st = _camp_game(bot)  # (step 0: the map's camps, the strong one too)
+    st = _camp_game(bot, vis=0)  # (step 0: the map's camps, the strong one too, out of sight: the natural's)
     assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == []
     st = _camp_game(bot, camp=False, t=1)  # (removed: before SETUP_STEPS still known)
     assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == []
     st = _camp_game(bot, camp=False, t=hr.SETUP_STEPS)
     assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == [PointOrder(HERO, ATTACK, *_point(bot, CAMP_XY))]
     assert set(bot.view.creeps_known.known) == {200}  # (the kobold's row stays: known)
-    memory = hr.CreepMemory()  # (after the setup: a creep with no row is no news, only what the player sees is)
+    memory = hr.CreepMemory()  # (after the setup: a creep out of sight with no row is no news)
     memory.update(_rows(_camp(), _weak()), 0, 0)
-    memory.update(_rows(_camp(t=4), _weak(), t=4), 0, 4)
+    memory.update(_rows(_camp(vis=0, t=4), _weak(), t=4), 0, 4)
     memory.update(_rows(_weak(t=8), t=8), 0, 8, force=True)
     assert len(memory.known) == 4
+
+
+def test_creeps_in_view_that_vanish_died():
+    """The harness reports a dead creep in one observation only, then drops it: one in view at the look before with no
+    row now has died since (DIED_UNSEEN), never seen dead; one out of sight at the look before stays known."""
+    memory = hr.CreepMemory()
+    memory.update(_rows(_camp(), _weak()), 0, 0)
+    memory.update(_rows(_camp(t=4), _weak(t=4), t=4), 0, 4)  # (both in view)
+    hurt = _camp(t=8)
+    for r in hurt:
+        r[fx.C_HP] = 60
+    memory.update(_rows(hurt, _weak(t=8), t=8), 0, 8)
+    memory.update(_rows(hurt[:1], _weak(t=12), t=12), 0, 12)  # (two of the camp killed between the looks, unseen dead)
+    assert sorted(memory.known) == [100, 200]
+    memory.update(_rows(_unit(100, "nftb", x=CAMP_XY[0], y=CAMP_XY[1], owner=12, hp=60, maxhp=450, vis=0, t=16),
+                        _weak(t=16), t=16), 0, 16)  # (the last out of sight)
+    memory.update(_rows(_weak(t=20), t=20), 0, 20)  # (then gone from the rows: as last seen, known)
+    assert sorted(memory.known) == [100, 200]
 
 
 def test_the_episode_row_takes_the_counts():
