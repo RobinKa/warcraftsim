@@ -75,7 +75,7 @@ class Stats:
                 del self.hosts[name]
 
 
-def call(conn, shared, row: int, rid: int, items: list[tuple[str, dict]], timeout: float = 300.0) -> list:
+def call(conn, shared, row: int, rid: int, items: list[tuple[str, dict]], timeout: float = 1200.0) -> list:
     """A remote game's network call through its slot (selfplay.RemoteInference.request's, for its rows)."""
     from .selfplay import pack_request, unpack_reply
     assert len(items) <= 2
@@ -84,7 +84,8 @@ def call(conn, shared, row: int, rid: int, items: list[tuple[str, dict]], timeou
     conn.send_bytes(pack_request(rid, [(key, int(st["n"]), int(st["n_own"]), row + k) for k, (key, st) in enumerate(items)]))
     while True:
         if not conn.poll(timeout):
-            raise RuntimeError("no answer from the inference server for 5 minutes")
+            raise RuntimeError(f"no answer from the inference server for {timeout / 60:.0f} minutes")  # (20: the stacked
+            # league inference's first graph capture took 626 s)
         got, out = unpack_reply(conn.recv_bytes())
         if got == rid:  # (not an answer to a call given up on)
             break
