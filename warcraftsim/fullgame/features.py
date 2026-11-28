@@ -632,6 +632,11 @@ FUTILE_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 64 > 0
 DEATH_COIL, HOLY_LIGHT = 852222, 852092
 FUTILE_SPELLS = {DEATH_COIL: "undead", HOLY_LIGHT: "living"}  # (the kind of own unit each heals: it hurts the other)
 SPELL_CASTERS = {DEATH_COIL: int.from_bytes(b"Udea", "big"), HOLY_LIGHT: int.from_bytes(b"Hpal", "big")}
+# heals the game refuses on a unit of the player's at full health (FUTILE_MASK: play.BCAgent._futile; bug finder 14):
+# a priest's heal, 852063 (23 refused a human game in fgself-272's last 2,000 training games, 53% of the sampled ones
+# on a unit at full health), a moon well's recharge, 852157 (24 a night elf game, 62% on full health: archers and wisps,
+# no mana to give; the recharge gives mana too, so only with the mana full or none). Order id -> whether mana counts
+FULL_HEALTH_FUTILE = {852063: False, 852157: True}
 SPELL_IMMUNE = tuple(int.from_bytes(c.encode(), "big") for c in ("edry", "hspt", "efdr", "ubsp"))
 MINE_WORKERS, MINE_NEAR = 5, 350.0  # (a haunted or entangled mine's workers at most; how near they work it)
 MINE_FULL_STEPS = 60  # (a mine that refused a harvest: full for 30 s)
