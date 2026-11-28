@@ -288,8 +288,10 @@ From [the weakness analysis](weakness-analysis-2026-11-28.md), one change a run 
 | Run | Change | Outcome |
 |---|---|---|
 | `fgself-271` | the gold-mine mask, human and orc (`--econ-masks 1023`) | level: 1,923 ±20, head to head 0.485; lumber banked; its first version miscounted militia and burrow choppers (fixed) |
-| `fgself-272` | the hero rules: the town portal escape at 35% and no lone hero into a stronger camp (`--econ-masks 3583`), bug finder 13, `--infer-past-stack 10` | escapes work, deaths moved home (1.32 -> 1.23 per 10 game minutes); stacked inference slower live; burst-272 at 27M |
-| next | the gold-mine mask again (the user: it should be good) + the later escape at 15% (bit 4096: the portal's cast makes the hero immune), `--econ-masks 8191`, without the stacked inference | from burst-272's winner |
+| `fgself-272` | the hero rules: the town portal escape at 35% and no lone hero into a stronger camp (`--econ-masks 3583`), bug finder 13, `--infer-past-stack 10` | not kept: 1,912 ±20 (-43 ±24), head to head 0.407; escapes work, deaths moved home; the camp mask's memory kept removed and killed creeps (bug finder 14); 269's EMA against insane 0.84 with the rules, 0.91-0.92 without (n.s.) |
+| `fgself-273` (running) | the gold-mine mask again (the user: it should be good) + the later escape at 15% (bit 4096: the portal's cast makes the hero immune) + bug finder 14's fixes, `--econ-masks 8191 --order-masks 63`, without the stacked inference | from 269's EMA; burst-273 at 27M |
+
+**A burst's masks apply to both sides** (loss analysis 2): a rule's own effect does not show head to head, only against the AI, by the same policy with and without it. The rating table pools a checkpoint's games across bursts with different masks.
 
 After those: the economy inputs (workers a mine, recent income), the camps as map knowledge, then the reward tests (lumber's float penalty, items at cost, experience at 0.1). Running beside them: bug finder 14 (the four masks' code, from 272's replays) and a second loss analysis (head-to-head losses between near-equal policies, undead, 272's losses to its control).
 
