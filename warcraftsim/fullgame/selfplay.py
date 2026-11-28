@@ -607,8 +607,9 @@ class RemoteInference:
         else:
             loc.conn.send((loc.rid, [(key, {f: st.get(f) for f in ST_FIELDS}) for key, st in items]))
         while True:
-            if not loc.conn.poll(300):
-                raise RuntimeError("no answer from the inference server for 5 minutes")
+            if not loc.conn.poll(1200):  # (20 minutes: --infer-past-stack's first graph capture took 626 s,
+                # and at 5 minutes every waiting game of fgself-272's launch gave up, 163 of them)
+                raise RuntimeError("no answer from the inference server for 20 minutes")
             rid, out = unpack_reply(loc.conn.recv_bytes()) if sh is not None else loc.conn.recv()
             if rid == loc.rid:  # (not the answer to a request this thread gave up on)
                 break
