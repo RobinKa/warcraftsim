@@ -123,6 +123,36 @@ def test_holy_light_heals_the_living():
     assert _send(bot, st, 30, LIGHT, 30) == []
 
 
+def test_heal_and_recharge_not_on_own_units_at_full_health():
+    """A priest's heal (852063) and a moon well's recharge (852157) on a unit of the player's at full health: refused by
+    the game, not sent; the recharge goes out to one missing mana, both to one hurt and to the other player's."""
+    vocab = dict(VOCAB, types=VOCAB["types"] + [code("hmpr"), code("emow")],
+                 orders=VOCAB["orders"] + [[852063, fx.UNIT], [852157, fx.UNIT]])
+    from warcraftsim.fullgame.play import BCAgent
+    priest, well = _unit(30, 0, -1500, 0, "hmpr"), _unit(33, 0, -1400, 0, "emow", fx.STRUCTURE)
+    full, hurt = _unit(31, 0, -1500, 100, "hfoo"), _unit(32, 0, -1500, 200, "hfoo", hp=200)
+    caster = _unit(34, 0, -1500, 300, "hmpr")
+    caster[fx.C_MANA], caster[fx.C_MAXMANA] = 100, 200
+    foe = _unit(41, 1, -1200, 100, "ogru", vis=3)
+    bot = BCAgent(None, vocab, 0, None)
+    bot.enc = fx.Encoder(vocab, np.zeros((len(vocab["orders"]) + 1, 3), np.int64))
+    bot.view = bot.enc.view(0, 1.0, [0, 1])
+    bot.trees, bot.building_since, bot.t = {}, {}, 0
+    bot.me = np.asarray([0, 0, 500, 500, 5, 30, 0])
+    st = bot.view.step(_base(5, [priest, full, hurt, well, caster, foe]), bot.me, np.zeros((0, 5), np.int64), 0)
+    heal, recharge = len(VOCAB["orders"]) + 1, len(VOCAB["orders"]) + 2
+    assert _send(bot, st, 30, heal, 31) == []
+    assert _send(bot, st, 30, heal, 34) == []  # (a caster at full health missing mana: a heal still refused)
+    assert _send(bot, st, 30, heal, 32) == [TargetOrder(30, 852063, 32)]
+    assert _send(bot, st, 30, heal, 41) == [TargetOrder(30, 852063, 41)]  # (the other player's: not this check's)
+    assert _send(bot, st, 33, recharge, 31) == []
+    assert _send(bot, st, 33, recharge, 34) == [TargetOrder(33, 852157, 34)]  # (its mana to fill)
+    assert _send(bot, st, 33, recharge, 32) == [TargetOrder(33, 852157, 32)]
+    assert bot.futile_orders == 3
+    fx.set_econ_masks(0)
+    assert _send(bot, st, 30, heal, 31) == [TargetOrder(30, 852063, 31)]  # (bit 64 off: as before)
+
+
 def test_burrowed_fiend_takes_only_unburrow():
     rows = _base(5, [_unit(50, 0, -1500, 0, "ucrm"), _unit(51, 0, -1500, 100, "ucry")])
     bot, st = _bot(rows)

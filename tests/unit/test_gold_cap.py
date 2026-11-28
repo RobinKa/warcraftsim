@@ -198,6 +198,26 @@ def test_the_mines_own_count_not_the_others():
     assert _send(bot, st, {IDLE: (HARVEST, 3)}) == [TargetOrder(IDLE, fx.HARVEST, 3)]
 
 
+def test_a_transfer_into_a_full_mine_keeps_the_worker_mining():
+    """Two worked mines: a gold worker of the natural's (room there) sent to the main's full mine is kept off it and
+    mines on at the natural (nothing sent), not sent to the main's trees; one of an over-full natural's goes to the
+    trees as an idle one does."""
+    fx.set_econ_masks(512)
+    nat = [_unit(3, "ngol", fx.STRUCTURE, x=2000, y=780, owner=15), _unit(4, "htow", fx.STRUCTURE, x=2000, y=0)]
+    miners = [_unit(50 + k, "hpea", fx.WORKER, order=fx.HARVEST, x=1900 + 40 * k, y=500) for k in range(3)]
+    gold = {50 + k: "gold" for k in range(3)}
+    bot, st = _bot("human", _base("human", 5, nat + miners), assign=gold, mine_of={50 + k: 3 for k in range(3)})
+    assert sorted(bot.view.gold.on[3]) == [50, 51, 52] and bot.view.gold.of[50] == 3
+    assert _send(bot, st, {50: (HARVEST, MINE)}) == []  # (masked, kept at its own mine)
+    assert bot.gold_full_masked == 1 and not getattr(bot, "gold_full_lumber", 0)
+    assert _send(bot, st, {IDLE: (HARVEST, MINE)}) == [TargetDestructable(IDLE, fx.HARVEST, TREE_HALL)]  # (idle: trees)
+    miners = [_unit(50 + k, "hpea", fx.WORKER, order=fx.HARVEST, x=1900 + 40 * k, y=500) for k in range(6)]
+    gold = {50 + k: "gold" for k in range(6)}
+    bot, st = _bot("human", _base("human", 5, nat + miners), assign=gold, mine_of={50 + k: 3 for k in range(6)})
+    (cmd,) = _send(bot, st, {50: (HARVEST, MINE)})  # (the natural's 6th: surplus there, to the main's trees)
+    assert isinstance(cmd, TargetDestructable) and cmd.unit == 50
+
+
 def test_a_chopper_kept_off_gets_nothing():
     fx.set_econ_masks(512)
     chopper = _unit(31, "hpea", fx.WORKER, order=fx.HARVEST, x=-3000, y=-100)

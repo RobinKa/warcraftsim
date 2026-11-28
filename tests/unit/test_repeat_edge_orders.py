@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from warcraftsim.fullgame import features as fx
-from warcraftsim.protocol import Build, PointOrder, TargetOrder
+from warcraftsim.protocol import Build, ImmediateOrder, PointOrder, TargetOrder
 
 
 def code(s: str) -> int:
@@ -210,3 +210,34 @@ def test_only_on_the_bounds_own_map():
         assert len(_send(bot, st, 6, FARM, *TOP)) == 1
     bot, st = _bot(_base(_unit(6, "hpea", fx.WORKER)), start=ECHO[0][1])  # (the right base's player: the same map)
     assert _send(bot, st, 6, FARM, *TOP) == []
+
+
+@pytest.mark.parametrize("masks, held", [(0, False), (31, False), (32, True), (63, True)])
+def test_a_cancel_just_after_a_train_is_held_with_bit_32(masks, held):
+    """--order-masks bit 32 (bug finder 14: the policy's train/cancel loops at a crypt and a hall): a building's cancel
+    within QUICK_CANCEL_STEPS of a train the game took is not sent; later, and with the bit off, it goes out."""
+    from warcraftsim.fullgame.play import CANCEL
+    fx.set_order_masks(masks)
+    vocab = dict(VOCAB, types=VOCAB["types"] + [code("hpea")], orders=VOCAB["orders"] + [[CANCEL, fx.IMMEDIATE],
+                                                                                         [code("hpea"), fx.IMMEDIATE]])
+    from warcraftsim.fullgame.play import BCAgent
+    bot = BCAgent(None, vocab, 0, None)
+    bot.enc = fx.Encoder(vocab, np.zeros((len(vocab["orders"]) + 1, 3), np.int64))
+    bot.view = bot.enc.view(0, 1.0, [0, 1])
+    bot.view.start = START
+    bot.trees, bot.building_since, bot.t = {}, {}, 0
+    bot.me = np.asarray([0, 0, 500, 500, 5, 30, 0])
+    rows = np.stack(_base())
+    st = bot.view.step(rows, bot.me, np.zeros((0, 5), np.int64), 0)
+    n = st["n_own"]
+    train, cancel = [0] * n, [0] * n
+    train[st["index"][1]], cancel[st["index"][1]] = 7, 6
+    got = bot.commands(st, train, [0] * n, [0] * n, [0] * n)
+    assert got == [ImmediateOrder(1, code("hpea"))]
+    bot.accepted(got, [True])
+    bot.view.queued[1] = 1  # (the peasant queued: a cancel has something to cancel)
+    for t, sent in ((1, not held), (fx.QUICK_CANCEL_STEPS, not held), (fx.QUICK_CANCEL_STEPS + 1, True)):
+        bot.t = t
+        st = bot.view.step(rows, bot.me, np.zeros((0, 5), np.int64), t)
+        assert (bot.commands(st, cancel, [0] * n, [0] * n, [0] * n) == [ImmediateOrder(1, CANCEL)]) == sent
+    assert getattr(bot, "quick_cancels", 0) == (2 if held else 0)

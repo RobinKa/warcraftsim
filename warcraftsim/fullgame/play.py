@@ -264,6 +264,11 @@ class BCAgent:
                         last[unit] = (c.order, float(c.x), float(c.y))
                     else:
                         last.pop(unit, None)
+        if fx.ORDER_MASKS & fx.QUICK_CANCELS:  # (--order-masks bit 32: each building's last train, research or tier the
+            trained = self.__dict__.setdefault("trained_at", {})  # game took, and when; commands())
+            for c, ok in zip(cmds, results):
+                if ok and isinstance(c, ImmediateOrder) and c.order >= TYPE_CODE:
+                    trained[c.unit] = self.t
         buying = getattr(self, "buying_since", {})
         tally = self.__dict__.setdefault("order_results", {})  # (per kind of order: sent, refused; the episode row)
         ctx = self.__dict__.setdefault("refused_ctx", [])  # (the first refused orders' context: the episode row)
@@ -591,6 +596,11 @@ class BCAgent:
                 # (a frame cancelled: a quarter of its cost lost, and the game removes it outright; the policy cancelled
                 # its own frames 2-10 times a game, the cancel learned from the demonstrations' training queues; audit 9)
                 self.frame_cancels = getattr(self, "frame_cancels", 0) + 1
+            elif (kind == fx.IMMEDIATE and oid == CANCEL and fx.ORDER_MASKS & fx.QUICK_CANCELS
+                  and self.t - self.__dict__.get("trained_at", {}).get(unit, -10 ** 9) <= fx.QUICK_CANCEL_STEPS):
+                # (--order-masks bit 32: a cancel just after the building's train the game took, the policy's train/
+                # cancel loop: not sent, what it did)
+                self.quick_cancels = getattr(self, "quick_cancels", 0) + 1
             elif kind == fx.IMMEDIATE and fx.FUTILE_MASK and fx.USESLOT <= oid < fx.USESLOT + 6:
                 slot = oid - fx.USESLOT  # (--econ-masks bit 64: the item's use, the form the game takes; its slot's
                 # immediate order refused for every item tried, scripts/undead_probe.py. A salve on the hero itself: used
@@ -1075,9 +1085,13 @@ class BCAgent:
     def _to_trees(self, unit: int, current: int, gold, mine: int, xy: tuple) -> Command | None:
         """--econ-masks bit 512: a worker kept off a full gold mine harvests the tree nearest that mine's hall (nearest
         `xy`, the worker, with no hall by it; the harvest order, as bit 256 sends a right-click on a tree) -> the
-        command, or None: on lumber already (the view has it chopping, in a harvest cycle), or no tree known."""
+        command, or None: on lumber already (the view has it chopping, in a harvest cycle), a gold worker of another
+        mine that has room for it (a transfer kept off: it mines on where it is), or no tree known."""
         if self.view.assign.get(unit) == "lumber" and (current in fx.HARVESTING or current == fx.SMART):
             return None
+        own = gold.of.get(unit)  # (bug finder 14: a transfer between two worked mines into a full one had sent a gold
+        if own is not None and own != mine and not gold.full(own, unit):  # worker off its own mine to the full one's
+            return None  # trees; 271's two-base games masked 56-61 gold orders a game against 10-16 with one base)
         if not self.trees:
             return None
         hx, hy = gold.hall.get(mine) or xy
@@ -1228,7 +1242,9 @@ class BCAgent:
         """--econ-masks bit 64 (features.FUTILE_MASK): unit row i's order one the game refuses (tested in real games,
         scripts/undead_probe.py): a burrowed crypt fiend's or a stone gargoyle's order but its way back, that way back on
         the unmorphed form; Death Coil or Holy Light on a unit that can't take it (features.spell_targets: own full
-        health, the caster itself, an enemy of the kind it heals); an item slot's immediate use that its item can't
+        health, the caster itself, an enemy of the kind it heals); a priest's heal or a moon well's recharge on a unit
+        of its own at full health (features.FULL_HEALTH_FUTILE; the recharge with its mana full too); an item slot's
+        immediate use that its item can't
         make (features.item_use_now: none, passive, or one that needs a target; the others go out as the item's use).
         (A harvest at a full mine: _mine.)"""
         row = sel[i]
@@ -1240,6 +1256,11 @@ class BCAgent:
             return True
         if oid in fx.FUTILE_SPELLS and kind == fx.UNIT:
             return not (0 <= k < len(sel) and k != i and bool(fx.spell_targets(oid, sel[k:k + 1], self.player)[0]))
+        if oid in fx.FULL_HEALTH_FUTILE and kind == fx.UNIT and 0 <= k < len(sel):  # (a heal on one of its own at full
+            tr = sel[k]  # health: features.FULL_HEALTH_FUTILE)
+            if int(tr[fx.C_OWNER]) == self.player and tr[fx.C_HP] >= tr[fx.C_MAXHP] and (
+                    not fx.FULL_HEALTH_FUTILE[oid] or tr[fx.C_MANA] >= tr[fx.C_MAXMANA]):
+                return True
         if kind == fx.IMMEDIATE and fx.USESLOT <= oid < fx.USESLOT + 6 and len(row) > fx.C_ITEM0 + 5:
             return not fx.item_use_now(int(row[fx.C_ITEM0 + oid - fx.USESLOT]), row)
         return False
