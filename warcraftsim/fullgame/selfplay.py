@@ -6136,7 +6136,9 @@ def main(argv: list[str] | None = None) -> int:
                     "teacher.CREEP_MARGIN times the camp's strength, or the hero has no army near and the camp is "
                     "stronger than it (the camps: the map's creeps at the first look, then as the agent sees them). "
                     "Episode rows: tp_escapes, tp_escapes_home (the hero by its hall after the cast), "
-                    "hero_camp_masked; a hero death within 30 s of an escape has escape_s")
+                    "hero_camp_masked; a hero death within 30 s of an escape has escape_s. 4096 (with 1024; "
+                    "features.ESCAPE_LATE): the escape below 15%% of the hero's hit points instead of 35%% (the portal's "
+                    "cast makes the hero immune: it need only start before the death)")
     ap.add_argument("--order-masks", type=int, default=0, help="orders the game refuses, masked (ordermasks.py; bug "
                     "finder 10: fgself-225's refused orders). Bit 1: a unit-target spell's or ability's target only on "
                     "the entities its AbilityData targs1 lets it take (its side, the caster itself, a building, air or "

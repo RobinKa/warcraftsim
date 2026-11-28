@@ -115,6 +115,9 @@ def test_the_flags_are_bits_1024_and_2048():
     assert fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP and fx.TREE_HARVEST and fx.ECON_MASK and fx.FUTILE_MASK
     fx.set_econ_masks(3583)  # (511 + 3072: the recipe without the gold count)
     assert fx.HERO_ESCAPE and fx.CAMP_MASK and not fx.GOLD_CAP and fx.FUTILE_MASK
+    assert not fx.ESCAPE_LATE
+    fx.set_econ_masks(8191)
+    assert fx.ESCAPE_LATE and fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP
 
 
 # --- bit 1024: the town portal escape ---------------------------------------------------------------------------------
@@ -130,6 +133,18 @@ def _hurt_game(bot, hp_then: int = 300, hp_now: int = 200, enemies: int = 3, own
     mine = _footmen(0, own, at[0] - 200, at[1], first=40)
     _step(bot, _rows(_hero(hp_then, *at, items=items), foes, mine, t=0, hall=hall), 0)
     return _step(bot, _rows(_hero(hp_now, *at, items=items, t=4), foes, mine, t=4, hall=hall), 4)
+
+
+@pytest.mark.parametrize("masks,hp_now,goes", [(1024, 200, True), (1024 | 4096, 200, False), (1024 | 4096, 90, True),
+                                               (1024, 90, True), (4096, 90, False)])
+def test_bit_4096_escapes_later(masks, hp_now, goes):
+    """Bit 4096: below 15% of its hit points (90 of 650) instead of 35% (200 of 650: 31%); alone it does nothing."""
+    fx.set_econ_masks(masks)
+    bot = _bot()
+    st = _hurt_game(bot, hp_then=300, hp_now=hp_now)
+    cmds = _send(bot, st, {HERO: (ATTACK_POINT, AWAY)})
+    assert (cmds == [UseItem(HERO, 0, x=HALL_XY[0], y=HALL_XY[1])]) is goes
+    assert getattr(bot, "tp_escapes", 0) == int(goes)
 
 
 @pytest.mark.parametrize("masks", [0, 511, 1023, 2048])

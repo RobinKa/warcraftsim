@@ -717,6 +717,10 @@ GOLD_CAP = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 512 > 0
 # not sent (CAMP_MASK: View.step's herorules.CreepMemory, play.BCAgent._into_camp). Rules of the agent's, no labels
 HERO_ESCAPE = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 1024 > 0
 CAMP_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 2048 > 0
+# --econ-masks bit 4096 (with 1024): the escape later, below herorules.ESCAPE_HP_LATE of the hero's hit points instead of
+# ESCAPE_HP (the user: the town portal's cast makes the hero immune, so it need only start before the death; 272's
+# escapes: 9 deaths within 5.5 s of ~2,400)
+ESCAPE_LATE = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 4096 > 0
 GOLD_CAP_WORKERS = {"human": int.from_bytes(b"hpea", "big"), "orc": int.from_bytes(b"opeo", "big")}
 GOLD_CAP_HALLS = {r: tuple(int.from_bytes(c.encode(), "big") for c in ECON_WORKERS[r][1]) for r in GOLD_CAP_WORKERS}
 GOLD_FULL, GOLD_SATURATED = MINE_WORKERS, 6  # (the second: teacher.SATURATED's, tests/unit/test_gold_cap.py)
@@ -765,11 +769,13 @@ def set_econ_masks(v) -> None:
     hero below 35% of its hit points and falling, in a fight it is losing by the strength of what it sees within 900,
     away from its halls, reads its town portal to the nearest hall: herorules.escapes, play.BCAgent._escapes), bit 2048
     no lone hero into a stronger creep camp (CAMP_MASK: a hero's attack within 600 of a camp its group is not twice as
-    strong as, or stronger than the hero alone, is not sent: herorules.camp_blocked, play.BCAgent._into_camp). All races."""
+    strong as, or stronger than the hero alone, is not sent: herorules.camp_blocked, play.BCAgent._into_camp), bit 4096
+    with 1024 the escape below 15% of the hero's hit points instead of 35% (ESCAPE_LATE: herorules.ESCAPE_HP_LATE; the
+    portal's cast makes the hero immune). All races."""
     global ECON_MASK, REVIVE_RESERVE, NE_LEAN, DETONATE_MASK, REPAIR_MASK, MILITIA_MASK, FUTILE_MASK, BURROW_MASK
-    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK
+    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE
     v = int(v or 0)
-    HERO_ESCAPE, CAMP_MASK = bool(v & 1024), bool(v & 2048)
+    HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE = bool(v & 1024), bool(v & 2048), bool(v & 4096)
     GOLD_CAP = bool(v & 512)
     TREE_HARVEST = bool(v & 256)
     BURROW_MASK = bool(v & 128)  # (bit 128: orc's burrows, View.chores and play.BCAgent)

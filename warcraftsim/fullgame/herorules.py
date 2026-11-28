@@ -8,7 +8,7 @@ berserkers, ogre magi, ogre maulers, forest troll trappers) the policy never mea
 held, 52% had first fallen below ESCAPE_HP 6 s or more before the death (time for its 5 s cast; 61% at 0.45).
 
 Bit 1024, a town portal escape (escapes): a living hero of the player's holding a town portal reads it to the player's
-nearest finished hall when all of these hold: its hit points below ESCAPE_HP of its maximum and lower than ESCAPE_FALL_S
+nearest finished hall when all of these hold: its hit points below ESCAPE_HP of its maximum (ESCAPE_HP_LATE with bit 4096) and lower than ESCAPE_FALL_S
 before; the fight around it lost, the strength (teacher._power: Lanchester's hit points x damage a second) of what the
 player sees of the other player's and the creeps' units within ESCAPE_NEAR above ESCAPE_MARGIN times the player's own
 there (the hero too; no workers, buildings only that attack: towers); no hall of the player's within ESCAPE_HOME (not
@@ -16,6 +16,10 @@ home already); no escape of that hero's in the last ESCAPE_GAP_S, and no portal 
 policy's order to the hero that step, and the policy's orders wait out the cast (BCAgent.committed: shopitems.
 PORTAL_STEPS, as a portal the policy reads). The game takes a point near a structure of the player's
 (shopitems.PORTAL_NEAR; the jump measured in scripts/shop_items_probe.py): the hall's own place.
+
+Bit 4096 (with 1024), the escape later: below ESCAPE_HP_LATE instead of ESCAPE_HP. The town portal's cast makes the
+hero immune (the user, 2026-11-28; 272's escapes: 9 deaths within 5.5 s of ~2,400), so the escape need only start before
+the death, and the hero fights on longer first.
 
 Bit 2048, no lone hero into a stronger camp (CreepMemory, camp_blocked): a hero's attack (attack-move on a point, an
 attack or a right-click on another player's or a creep's unit, an attack-move at a remembered enemy) whose point is within
@@ -41,6 +45,10 @@ HALL_CODES = fx.codes(int.from_bytes(c.encode(), "big") for c in tc.HALLS_ALL)
 
 # --econ-masks bit 1024 (escapes)
 ESCAPE_HP = 0.35  # (its hit points' share below this)
+ESCAPE_HP_LATE = 0.15  # (--econ-masks bit 4096: below this instead. The portal's cast makes the hero immune (the user;
+# 272's escapes: 9 deaths within 5.5 s of ~2,400), so the escape need only start before the death. Of 271's 9,799 deaths
+# with a portal held, below 0.10 two seconds or more before dying (the records' 2 s samples) 0.49, 0.15 0.71, 0.20 0.83,
+# 0.35 0.96: 0.15 lets the hero fight on and still catches most)
 ESCAPE_FALL_S = 2.0  # (and lower than this many seconds before)
 ESCAPE_NEAR = 900.0  # (the fight: the units this near the hero; teacher.FIGHT_NEAR)
 ESCAPE_MARGIN = 1.5  # (lost: the enemy's strength above this times its own side's, the weakness analysis' fix 2)
@@ -101,8 +109,9 @@ def escapes(rows: np.ndarray, player: int, t: int, step_s: float, history: dict,
     gap = int(round(ESCAPE_GAP_S / max(step_s, 1e-3)))
     out = []
     halls = None
+    cut = ESCAPE_HP_LATE if fx.ESCAPE_LATE else ESCAPE_HP
     for h in heroes:
-        if h[fx.C_HP] >= ESCAPE_HP * h[fx.C_MAXHP] or h[fx.C_FLAGS] & (ILLUSION | LOADED | HIDDEN):
+        if h[fx.C_HP] >= cut * h[fx.C_MAXHP] or h[fx.C_FLAGS] & (ILLUSION | LOADED | HIDDEN):
             continue
         items = h[fx.C_ITEM0:fx.C_ITEM0 + 6]
         if PORTAL not in items:
