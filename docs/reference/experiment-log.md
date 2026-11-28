@@ -3151,3 +3151,5 @@ Head to head the EMA at 54M 0.492 against the soup (179), 0.508 against itself a
 - The soup: 1,906 ±8 (6,101) against 1,778 ±28 / 1,806 ±27 / 1,814 ±26.
 
 Every policy sits ~90-140 lower under the rules. Within a rule set the policies are linked only through ~300 AI games, so each offset is ±25-40, but all six agree. The cause is the insane AI's games, mostly the training runs' own evaluations: the soup scored 0.83-0.93 against insane in 271/272/273's folders (0.95-1.00 in 265-270's), 269's EMA 0.81-0.95. The bursts alone (30-50 games a policy) had not shown it. So the rules may cost against the AI what they do not cost head to head (where both sides play them). That is not settled; the decisions stay on the pooled rating for now.
+
+`fgself-274` smoke at 3.2M (23:37): healthy (value 0.0006, clipfrac 0.007, 0 refused code, no Traceback), games on main (1,334 rows) and the box (102). `towers_seen` at a game's end against undead 1.50 (378 games, up to 9), human 0.08, night elf 0.04, orc 0.01: the fortress input reads. SPS 3,446 (273's ~3,500: the summary's cost is small). Vs the AI 0.815 (135, early), h2h vs 269's EMA 0.522 (45).
