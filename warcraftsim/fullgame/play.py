@@ -1075,9 +1075,13 @@ class BCAgent:
     def _to_trees(self, unit: int, current: int, gold, mine: int, xy: tuple) -> Command | None:
         """--econ-masks bit 512: a worker kept off a full gold mine harvests the tree nearest that mine's hall (nearest
         `xy`, the worker, with no hall by it; the harvest order, as bit 256 sends a right-click on a tree) -> the
-        command, or None: on lumber already (the view has it chopping, in a harvest cycle), or no tree known."""
+        command, or None: on lumber already (the view has it chopping, in a harvest cycle), a gold worker of another
+        mine that has room for it (a transfer kept off: it mines on where it is), or no tree known."""
         if self.view.assign.get(unit) == "lumber" and (current in fx.HARVESTING or current == fx.SMART):
             return None
+        own = gold.of.get(unit)  # (bug finder 14: a transfer between two worked mines into a full one had sent a gold
+        if own is not None and own != mine and not gold.full(own, unit):  # worker off its own mine to the full one's
+            return None  # trees; 271's two-base games masked 56-61 gold orders a game against 10-16 with one base)
         if not self.trees:
             return None
         hx, hy = gold.hall.get(mine) or xy
