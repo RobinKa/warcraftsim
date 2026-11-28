@@ -3298,7 +3298,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
            if side in bots else {}),
         **({"over_budget": bots[side].over_budget} if side in bots and getattr(bots[side], "over_budget", 0) else {}),
         **{k: getattr(bots[side], k) for k in ("full_queue", "upgrading_refused", "loaded_orders", "frame_orders",
-                                                 "repeat_orders", "edge_orders")  # (--order-masks bits 8, 16)
+                                                 "repeat_orders", "edge_orders", "quick_cancels")  # (--order-masks bits 8, 16, 32)
            if side in bots and getattr(bots[side], k, 0)},  # (the agent's orders not sent, by why; audit 11)
         **({"refused_ctx": bots[side].refused_ctx} if side in bots and getattr(bots[side], "refused_ctx", None) else {}),
         # the orders the game refused (the learner's side): their share, and the kinds refused most (audit 4: never measured)
@@ -6152,7 +6152,10 @@ def main(argv: list[str] | None = None) -> int:
                     "unit's swing over at every new order: attack-moved every step a footman, an archer and a crypt "
                     "fiend never hit, a death knight dealt 30%%; scripts/order_probe.py). Bit 16 (the agent's): a building aimed outside the "
                     "map is not sent (the old point bins' top edge, 1,100 above Echo Isles: a third of the ziggurats, "
-                    "refused after taking their cost from the step's budget). 0: none, as before")
+                    "refused after taking their cost from the step's budget). Bit 32 (the agent's): a building's cancel "
+                    "within 10 steps of a train, research or tier of its the game took is not sent (the policy's train/"
+                    "cancel loops: a crypt fiend trained and cancelled 305 times in one game, a hall's first worker 26). "
+                    "0: none, as before")
     ap.add_argument("--z-workers", type=int, default=0, help="with --z-build: the builder also orders (taught: labels) "
                     "the race's worker at an idle hall while the side has fewer than its target's workers (its start's "
                     "plus the strategy's trained ones, \"n\"; at most features.worker_cap for its mines), after the due "

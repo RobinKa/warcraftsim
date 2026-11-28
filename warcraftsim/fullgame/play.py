@@ -264,6 +264,11 @@ class BCAgent:
                         last[unit] = (c.order, float(c.x), float(c.y))
                     else:
                         last.pop(unit, None)
+        if fx.ORDER_MASKS & fx.QUICK_CANCELS:  # (--order-masks bit 32: each building's last train, research or tier the
+            trained = self.__dict__.setdefault("trained_at", {})  # game took, and when; commands())
+            for c, ok in zip(cmds, results):
+                if ok and isinstance(c, ImmediateOrder) and c.order >= TYPE_CODE:
+                    trained[c.unit] = self.t
         buying = getattr(self, "buying_since", {})
         tally = self.__dict__.setdefault("order_results", {})  # (per kind of order: sent, refused; the episode row)
         ctx = self.__dict__.setdefault("refused_ctx", [])  # (the first refused orders' context: the episode row)
@@ -591,6 +596,11 @@ class BCAgent:
                 # (a frame cancelled: a quarter of its cost lost, and the game removes it outright; the policy cancelled
                 # its own frames 2-10 times a game, the cancel learned from the demonstrations' training queues; audit 9)
                 self.frame_cancels = getattr(self, "frame_cancels", 0) + 1
+            elif (kind == fx.IMMEDIATE and oid == CANCEL and fx.ORDER_MASKS & fx.QUICK_CANCELS
+                  and self.t - self.__dict__.get("trained_at", {}).get(unit, -10 ** 9) <= fx.QUICK_CANCEL_STEPS):
+                # (--order-masks bit 32: a cancel just after the building's train the game took, the policy's train/
+                # cancel loop: not sent, what it did)
+                self.quick_cancels = getattr(self, "quick_cancels", 0) + 1
             elif kind == fx.IMMEDIATE and fx.FUTILE_MASK and fx.USESLOT <= oid < fx.USESLOT + 6:
                 slot = oid - fx.USESLOT  # (--econ-masks bit 64: the item's use, the form the game takes; its slot's
                 # immediate order refused for every item tried, scripts/undead_probe.py. A salve on the hero itself: used
