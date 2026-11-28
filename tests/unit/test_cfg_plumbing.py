@@ -105,6 +105,48 @@ def test_late_starts_take_the_lessons_seconds_from_the_captured_minute():
     assert hunt_press_from({**cfg, "lesson_time_scale": 0.5}, {"minute": 2.0}) == 600.0
 
 
+def test_the_inputs_summary_reaches_every_game(tmp_path):
+    """--inputs-summary (the global vector's width): in the actors' cfg (the box's games get the learner's cfg from the
+    gateway), set by the inference server's and the actors' processes from it, in the evaluation worker's cfg from
+    run.json and set by its processes, by a render request's and a cloning fit's (bc.apply_run), in the remote
+    evaluation's launch key; set before any network is loaded (model.adapt_config gives older ones zero weights)."""
+    import json
+
+    from warcraftsim.fullgame import bc, evalworker
+    from warcraftsim.fullgame import features as fx
+    assert "inputs_summary" in _cfg_written() and '"inputs_summary": args.inputs_summary' in SRC
+    assert SRC.count('fx.set_inputs_summary(cfg.get("inputs_summary", 0))') >= 2  # (inference_main, actor_main)
+    main = SRC[SRC.index("fx.set_inputs(args.inputs, "):]
+    assert main.index("fx.set_inputs_summary(args.inputs_summary)") < main.index("load(")
+    fg = paths.REPO_ROOT / "warcraftsim" / "fullgame"
+    worker = (fg / "evalworker.py").read_text()
+    assert '"inputs_summary": num("inputs_summary", 0, int)' in worker
+    assert worker.count('fx.set_inputs_summary(cfg.get("inputs_summary", 0))') >= 2
+    assert 'fx.set_inputs_summary(cfg.get("inputs_summary", 0))' in (fg / "render_request.py").read_text()
+    remote = (paths.REPO_ROOT / "scripts" / "remote_eval.py").read_text()
+    assert '"inputs_summary")' in remote[remote.index("SETTINGS_NAMED = "):]
+    run = tmp_path / "fgself-x"
+    run.mkdir()
+    config = {"runs": str(tmp_path), "map": "echo100", "step_seconds": "0.5", "max_minutes": "40.0", "races": "all",
+              "eval_checkpoints": "[]", "inputs": "2", "inputs_summary": "1"}
+    (run / "run.json").write_text(json.dumps({"config": config, "launch": {"argv": []}}))
+    cfg, _ = evalworker.run_config(run, "laptop", 4, "1")
+    assert cfg["inputs_summary"] == 1
+    import os
+    saved_env = dict(os.environ)
+    saved = {k: v for k, v in vars(fx).items() if k.isupper()}
+    try:
+        bc.apply_run({"inputs": "2", "inputs_summary": "1", "map": "duelrush"})
+        assert fx.SUMMARY and fx.GX == 3 + fx.SUM_F and os.environ["WARCRAFTSIM_INPUTS_SUMMARY"] == "1"
+        bc.apply_run({"inputs": "2", "map": "duelrush"})  # (a run from before: none)
+        assert not fx.SUMMARY and fx.GX == 3
+    finally:
+        vars(fx).update(saved)
+        os.environ.clear()
+        os.environ.update(saved_env)
+    assert '"towers_seen": bots[side].view.towers_seen()' in SRC  # (the episode row's fortress at the end)
+
+
 def test_the_econ_masks_reach_the_actors_and_the_evaluation_games(tmp_path):
     """--econ-masks (the hero rules' bits 1024 and 2048 too: rules of the agent's, so evaluation games play them): in the
     actors' cfg, set by the actors' and play_one's processes from it, and in the evaluation worker's cfg from run.json."""

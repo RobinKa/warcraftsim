@@ -344,6 +344,7 @@ def play_and_render(r: dict, runs: Path, update) -> dict:
     fx.ACTIVE_F = cfg["features"]
     os.environ["WARCRAFTSIM_FEATURES"] = str(cfg["features"])
     fx.set_inputs(cfg["inputs"], bool(cfg["privileged"]))  # (before the networks: as evalworker.main)
+    fx.set_inputs_summary(cfg.get("inputs_summary", 0))  # (--inputs-summary: run_config's, from run.json)
     fx.set_masks(cfg["tech_mask"], cfg["valid_mask"])
     fx.set_neutral(cfg["neutral"])
     fx.set_macros(int(cfg.get("macros", 0) or 0))

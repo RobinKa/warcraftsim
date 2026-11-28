@@ -122,7 +122,7 @@ SETTINGS = ("map", "handicap", "step_seconds", "max_minutes", "wait_floor_ms", "
             "macros_off", "eval_human", "z_comp", "z_forbid_mask")
 SETTINGS_SET = ("spells", "full_vocab")  # (settings added since: in the key only when set)
 # (the same, with their names: audit 12's)
-SETTINGS_NAMED = ("econ_masks", "fine_points", "z_workers", "z_shop", "order_masks")
+SETTINGS_NAMED = ("econ_masks", "fine_points", "z_workers", "z_shop", "order_masks", "inputs_summary")
 
 
 def launch_key(info: dict) -> str:

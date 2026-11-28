@@ -23,7 +23,7 @@ import json
 import os
 import math
 import struct
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np
@@ -404,6 +404,30 @@ DAY_SECONDS, DAWN, DUSK, START_HOUR = 480.0, 6.0, 18.0, 8.0
 INPUTS = 1
 F = F_BASE
 GX = 0
+# selfplay --inputs-summary 1 (with inputs 2; docs/proposals/loss-analysis-2026-11-28.md, "Recommended order" 3, and
+# weakness-analysis-2026-11-28.md, section 1, fix 2): SUM_F numbers more in the global vector, after the clock (before
+# the privileged flag), what the rating's race-strategy table turns on and the policy saw only unit by unit: head to
+# head our undead's fortress (ghouls behind 6-8 nerubian towers) beat our human, orc and night elf 0.94 / 0.75 / 0.72,
+# nothing built siege, and undead won 0.016 of the long games where the AI had 4+ air; one gold mine gives ~500 gold a
+# minute whatever its workers (human and orc stacked 7-12 on it). From what the player sees (View.summary: the rows'
+# visibility bits; the enemy's towers and halls as last seen, inputs 3's rule for forgetting them):
+#   the fortress: enemy towers known / 10, their hit points as last seen / 5000, those within SUM_NEAR_HALL of the enemy's
+#     main hall (the one it knows nearest the enemy's start, else that start) / 10
+#   the air: enemy air units seen in the last MEMORY_SECONDS / 10 and their cost (gold + lumber) / 3000; the player's own
+#     units that hit air (no hero, no building) / 20 and their cost / 3000
+#   the economy: gold workers per worked mine / 5, the mean over the player's mines and the max; workers on gold / 20,
+#     on lumber / 20, idle / 10, building / 10; gold and lumber gathered in the last SUM_INCOME_SECONDS / 1000
+# A network loaded without them reads them with zero weights (model.adapt_config, grow_glob): as before at first. 0: none
+# (the global vector as before, bit for bit)
+SUMMARY = int(os.environ.get("WARCRAFTSIM_INPUTS_SUMMARY", "0") or 0)
+SUM_F = 15
+SUM_NEAR_HALL, SUM_INCOME_SECONDS = 1500.0, 60.0
+SUM_NAMES = ("enemy towers known / 10", "enemy towers' hit points (as last seen) / 5000",
+             "enemy towers near its main hall / 10", "enemy air units seen (60 s) / 10", "enemy air seen: cost / 3000",
+             "own units hitting air / 20", "own units hitting air: cost / 3000", "gold workers per worked mine / 5: mean",
+             "gold workers per worked mine / 5: max", "workers on gold / 20", "workers on lumber / 20",
+             "workers idle / 10", "workers building / 10", "gold gathered in the last 60 s / 1000",
+             "lumber gathered in the last 60 s / 1000")
 
 
 # privileged information (selfplay --opsd-coef, --opsd-share: self-distillation from the same network given what the
@@ -434,7 +458,7 @@ def set_inputs(v: int, privileged: bool | None = None) -> None:
     if privileged is not None:
         PRIVILEGED = bool(privileged)
     F = F_BASE if INPUTS < 2 else A_PROD + PROD_F if INPUTS < 3 else A_MEM + MEM_F
-    GX = 0 if INPUTS < 2 else 3
+    GX = 0 if INPUTS < 2 else 3 + (SUM_F if SUMMARY else 0)  # (the clock, then --inputs-summary's)
     if PRIVILEGED:
         A_HID, F, GX = F, F + 1, GX + 1
     globals()["A_OBS"] = -1
@@ -448,6 +472,26 @@ set_inputs(int(os.environ.get("WARCRAFTSIM_INPUTS", 1)))
 # the unit features in use (selfplay --features): channels from here up to F_BASE are zeros, so their weights get no
 # gradient and the network is as one without them (29: as before 2026-10-12, 50: without the last order)
 ACTIVE_F = int(os.environ.get("WARCRAFTSIM_FEATURES", F))  # (also from the environment: processes started anew)
+
+
+def set_inputs_summary(v) -> None:
+    """--inputs-summary: 1 the global vector's summary numbers (SUMMARY, View.summary) after the clock, with inputs 2 or
+    3; 0 none. GX follows (set_inputs with the inputs as they are)."""
+    global SUMMARY
+    SUMMARY = 1 if int(v or 0) else 0
+    os.environ["WARCRAFTSIM_INPUTS_SUMMARY"] = str(SUMMARY)  # (processes started anew)
+    set_inputs(INPUTS)
+
+
+def gx_parts(gx: int, privileged: bool) -> tuple[int, int, int]:
+    """A network's GX numbers (its config's "gx") -> (the clock's, --inputs-summary's, the privileged flag's): the flag
+    last when it has one (config "privileged"), the clock's 3 first when there are as many (inputs 2), the rest the
+    summary's (it comes with the clock only)."""
+    flag = 1 if privileged and gx > 0 else 0
+    clock = 3 if gx - flag >= 3 else 0
+    return clock, gx - flag - clock, flag
+
+
 # selfplay --tech-mask: orders the player lacks the tech for (techtree: a building, a tier, an altar; a research at
 # its last level or under way; a hero past the limit or one it has) are masked with those it can't pay for
 TECH_MASK = os.environ.get("WARCRAFTSIM_TECH_MASK", "0") == "1"
@@ -915,6 +959,35 @@ def worker_cap(race: str, mines: int) -> int:
     if NE_LEAN:
         rest = LEAN_REST.get(race, rest)
     return per * max(int(mines), 0) + rest
+
+
+# --inputs-summary (View.summary): the towers that defend, those that attack (heuristic.TOWERS_ATTACK without the orc
+# burrow, a farm that shoots only with peons inside, and the neutral ones): human guard, cannon and arcane towers, orc
+# watch towers, undead spirit and nerubian towers (the ziggurat's upgrades: a plain ziggurat is a farm that does not
+# shoot, nor a human scout tower), night elf ancient protectors. And the halls (the enemy's main: the one it knows
+# nearest the enemy's start); the ghoul, a lumber harvester without the worker flag (UNIT_TYPE_PEON: 0 of 28,569 ghoul
+# rows of an undead demonstration had it)
+SUM_TOWERS = frozenset(int.from_bytes(c.encode(), "big") for c in ("hgtw", "hctw", "hatw", "owtw", "uzg1", "uzg2", "etrp"))
+SUM_HALLS = frozenset(int.from_bytes(c.encode(), "big") for c in (
+    "htow", "hkee", "hcas", "ogre", "ostr", "ofrt", "unpl", "unp1", "unp2", "etol", "etoa", "etoe"))
+SUM_FORT_SET, SUM_MINE_SET = SUM_TOWERS | SUM_HALLS, frozenset(GOLD_MINES)
+SUM_PICK = codes(SUM_FORT_SET | SUM_MINE_SET)  # (the rows View.summary reads, with the flying units)
+GHOUL_T = int.from_bytes(b"ugho", "big")
+FLYING = 2048  # (UnitFlags.FLYING)
+_SUM_TABLES: tuple | None = None
+
+
+def summary_tables() -> tuple[dict, frozenset]:
+    """--inputs-summary: each unit type's cost (gold + lumber; objects.unit_table, the game's own tables) and the types
+    that hit air (objects.air_hitters, and teacher.ANTI_AIR's: the crypt fiend's web brings air down) -> (type id ->
+    cost, those type ids). Read once a process."""
+    global _SUM_TABLES
+    if _SUM_TABLES is None:
+        from ..data.objects import air_hitters, unit_table
+        cost = {int.from_bytes(c.encode(), "big"): u.gold + u.lumber for c, u in unit_table().items() if len(c) == 4}
+        anti = {u for us in _mod("teacher").ANTI_AIR.values() for u in us}
+        _SUM_TABLES = (cost, frozenset(int.from_bytes(c.encode(), "big") for c in air_hitters() | anti))
+    return _SUM_TABLES
 # the global vector's strategy block (strategy conditioning, fullgame/strategy.py: the policy's target strategy,
 # zeros for none), between what the player knows and the privileged block; 0: none (a run's networks all
 # have it or none: set_z from the run's network)
@@ -1140,6 +1213,7 @@ def describe_spaces(vocab: dict, order_names: dict[int, str] | None = None, agen
             + [f"upgrade {rawcode(u)} (level / 3)" for u in vocab["upgrades"]]
             + [f"strategy: slot {k} {w}" for w in ("made", "time / horizon") for k in range(ZDIM // 2)]
             + (["time of day: sin", "time of day: cos", "night"] if GX else [])
+            + ([f"summary: {k}" for k in SUM_NAMES] if enc.SUM else [])
             + [f"privileged (value only): opponent {k}" for k in ("gold / 1000", "lumber / 1000", "food used / 100",
                                                                    "food cap / 100", "upkeep / 2")]
             + [f"privileged (value only): {side} {k}" for side in ("own", "enemy")
@@ -1269,7 +1343,8 @@ class Encoder:
         self.order_kind = np.array([IMMEDIATE] + [k[1] for k in vocab["orders"]], np.int64)
         self.G0 = 6 + 2 * len(RACES) + len(self.upgrade_index)  # what the player knows
         self.ZD = ZDIM  # the target strategy (strategy.vector; none: zeros)
-        self.GX = GX  # the clock (inputs 2)
+        self.GX = GX  # the clock (inputs 2), --inputs-summary's numbers (SUM of them) and the privileged flag
+        self.SUM = SUM_F if SUMMARY and INPUTS >= 2 else 0
         self.VT = VTAX  # (--value-tax: the game's taxes at the end, View.tax)
         # and what only the value reads (privileged: the whole game, View.priv; the taxes)
         self.G = self.G0 + self.ZD + self.GX + PRIV + self.VT
@@ -1881,6 +1956,132 @@ class View:
             return np.zeros((0, rows.shape[1]), rows.dtype), np.zeros(0, np.float32)
         return np.stack([r for _, _, r in keep]), np.asarray([a for _, a, _ in keep], np.float32)
 
+    def summary(self, rows: np.ndarray, me: np.ndarray | None, t: int) -> np.ndarray:
+        """--inputs-summary: the step's SUM_F summary numbers (SUMMARY's comment), from what the player sees: the enemy's
+        towers and halls it saw (self.fort_known: id -> (a tower, x, y, hit points) as last seen; forgotten when seen
+        dying, or when their place is in sight again without them, within SIGHT of one of the player's units, as inputs
+        3's remembered buildings), the enemy's air units seen in the last MEMORY_SECONDS (self.air_seen: id -> (the step,
+        type); one seen dying at once), the player's own units and the gold mines it sees or owns (the hidden plain mine
+        under a haunted or entangled one is no mine), its gathered totals' last SUM_INCOME_SECONDS (self.gathered)."""
+        p, e, out = self.player, 1 - self.player, np.zeros(SUM_F, np.float32)
+        cost, hits_air = summary_tables()
+        own = own_list(rows, p)  # (the masks' list of the player's living units: made once per rows)
+        # the rows it reads beside its own (towers, halls, mines, flying units: ~10-30 of a step's ~130) picked at once,
+        # read in Python's numbers (numpy's masks per kind and a mine search per worker had been ~150 us a call)
+        fl = rows[:, C_FLAGS]
+        pick = np.flatnonzero(isin(rows[:, C_TYPE], SUM_PICK) | (fl & FLYING > 0))
+        known = self.__dict__.setdefault("fort_known", {})
+        air = self.__dict__.setdefault("air_seen", {})
+        now, mines = set(), []  # (mines: [id, x, y, owner] it sees or owns)
+        for i, ty, o, x, y, hp, f, v in (rows[pick][:, [C_ID, C_TYPE, C_OWNER, C_X, C_Y, C_HP, C_FLAGS, C_VIS]].tolist()
+                                         if len(pick) else ()):
+            if o == e and (v >> p) & 1:  # (the enemy's, in sight)
+                if f & FLYING and not f & STRUCTURE:
+                    if f & DEAD:
+                        air.pop(i, None)
+                    else:
+                        air[i] = (t, ty)
+                elif ty in SUM_FORT_SET:
+                    if f & DEAD:
+                        known.pop(i, None)
+                    else:
+                        known[i] = (ty in SUM_TOWERS, float(x), float(y), max(hp, 0))
+                        now.add(i)
+            elif ty in SUM_MINE_SET and o != e and not f & (DEAD | HIDDEN_FLAG) and (o == p or (v >> p) & 1):
+                mines.append((i, float(x), float(y), o))
+        # the fortress
+        out_of_sight = [i for i in known if i not in now]
+        if out_of_sight and own:
+            mine = own_alive(rows, p)[:, [C_X, C_Y]].astype(np.float64)  # (own_list's rows, kept with it)
+            xy = np.array([known[i][1:3] for i in out_of_sight], np.float64)
+            d = ((mine[None, :, :] - xy[:, None, :]) ** 2).sum(2).min(1)
+            for i in np.asarray(out_of_sight)[d < SIGHT * SIGHT].tolist():
+                del known[i]
+        if known:
+            ex, ey = own_start(-self.sign)  # (the enemy's start: its main hall where the game placed it)
+            halls = [(x, y) for tw, x, y, _ in known.values() if not tw]
+            hx, hy = min(halls, key=lambda h: (h[0] - ex) ** 2 + (h[1] - ey) ** 2) if halls else (ex, ey)
+            n = hp = near = 0
+            for tw, x, y, h in known.values():
+                if tw:
+                    n, hp = n + 1, hp + h
+                    near += (x - hx) ** 2 + (y - hy) ** 2 <= SUM_NEAR_HALL ** 2
+            out[0:3] = n / 10.0, hp / 5000.0, near / 10.0
+        # the air
+        if air:
+            since = t - MEMORY_SECONDS / self.step_seconds
+            for i in [i for i, (t0, _) in air.items() if t0 < since]:
+                del air[i]
+            out[3:5] = len(air) / 10.0, sum(cost.get(ty, 0) for _, ty in air.values()) / 3000.0
+        # the player's units: those that hit air, its workers' jobs, its gold workers by mine
+        mine_ids = {k[0] for k in mines}
+        mine_of, assign = self.mine_of, self.assign
+        n_air = v_air = lumber = idle = build = 0
+        halls, gold = [], []  # (gold: (x, y, its mine or None, harvesting, within MINE_NEAR of a mine only))
+        for u in own:
+            ty, f, o = u[O_TYPE], u[O_FL], u[O_ORDER]
+            if f & STRUCTURE:
+                if ty in SUM_HALLS:
+                    halls.append((u[O_X], u[O_Y]))
+                continue
+            if ty in hits_air and not f & (HERO | WORKER):
+                n_air, v_air = n_air + 1, v_air + cost.get(ty, 0)
+            worker = f & WORKER
+            if (not worker and ty != GHOUL_T) or f & LOADED_FLAG:  # (a peon in a burrow gathers nothing)
+                continue
+            if worker and (o >= TYPE_CODE or o == REPAIR):  # (on its way to a site, constructing: features.building)
+                build += 1
+                continue
+            uid = u[O_ID]
+            job, cycle, smart = assign.get(uid), o in HARVESTING, o == SMART
+            if (ty == GHOUL_T or job == "lumber") and (cycle or (smart and job is not None)):
+                lumber += 1
+                continue
+            if ty == GHOUL_T:  # (a ghoul harvests lumber alone; otherwise it is army)
+                continue
+            if f & HIDDEN_FLAG or cycle or smart:  # (inside a mine; in a harvest cycle; a right-click: a wisp's at its
+                k = mine_of.get(uid) if job == "gold" else None  # mine, else only one the agent sent to gold)
+                gold.append((u[O_X], u[O_Y], k if k in mine_ids else None, cycle, smart and job is None))
+            elif o == 0:
+                idle += 1
+        on = dict.fromkeys(mine_ids, 0)
+        free = [k for k, w in enumerate(gold) if w[2] is None]
+        if free and mines:  # (those of no known mine: the nearest mine it sees, within GOLD_MINE_NEAR, as
+            mxy = np.array([m[1:3] for m in mines], np.float64)  # View.gold_workers; all at once)
+            wxy = np.array([gold[k][:2] for k in free], np.float64)
+            d = ((mxy[None, :, :] - wxy[:, None, :]) ** 2).sum(2)
+            j = d.argmin(1)
+            for k, jj, dd in zip(free, j.tolist(), d[np.arange(len(free)), j].tolist()):
+                x, y, _, cycle, near_only = gold[k]
+                if dd <= (MINE_NEAR if near_only else GOLD_MINE_NEAR) ** 2:
+                    gold[k] = (x, y, mines[jj][0], cycle, near_only)
+        for _, _, k, cycle, _ in gold:
+            if k is not None:
+                on[k] += 1
+            elif cycle:  # (harvesting with no mine near: the trees)
+                lumber += 1
+        worked = [on[k] for k, x, y, owner in mines if on[k] or owner == p  # (its gold workers', its own haunted or
+                  or any((x - hx) ** 2 + (y - hy) ** 2 <= GOLD_HALL_NEAR ** 2 for hx, hy in halls)]  # entangled, a hall's)
+        if worked:
+            out[7:9] = sum(worked) / len(worked) / MINE_WORKERS, max(worked) / MINE_WORKERS
+        out[5:7] = n_air / 20.0, v_air / 3000.0
+        out[9:13] = sum(on.values()) / 20.0, lumber / 20.0, idle / 10.0, build / 10.0
+        # what it gathered in the last SUM_INCOME_SECONDS (the players' rows' totals: collect.PLAYER_COLS 7 and 8)
+        if me is not None and len(me) > 8:
+            got = self.__dict__.get("gathered")
+            if got is None or (got and got[-1][0] > t):
+                got = self.gathered = deque()
+            g_now, l_now = int(me[7]), int(me[8])
+            got.append((t, g_now, l_now))
+            while got[0][0] < t - SUM_INCOME_SECONDS / self.step_seconds:
+                got.popleft()
+            out[13:15] = (g_now - got[0][1]) / 1000.0, (l_now - got[0][2]) / 1000.0
+        return out
+
+    def towers_seen(self) -> int:
+        """--inputs-summary: the enemy towers the player knows now (View.summary's; the episode row's)."""
+        return sum(1 for tw, *_ in self.__dict__.get("fort_known", {}).values() if tw)
+
     def has_hero(self, rows: np.ndarray, own_hero: np.ndarray | None = None, hero_types: list | None = None) -> bool:
         """Whether the player has had a hero (dead ones stay among the rows) or makes one now: its first is free.
         `own_hero`: the rows' mask of the player's heroes, when the caller has it (or `hero_types`: their types)."""
@@ -2406,6 +2607,8 @@ class View:
             ang = 2.0 * math.pi * hour / 24.0
             x = enc.G0 + enc.ZD
             g[x:x + 3] = math.sin(ang), math.cos(ang), float(hour < DAWN or hour >= DUSK)
+            if enc.SUM:  # (--inputs-summary: after the clock)
+                g[x + 3:x + 3 + enc.SUM] = self.summary(rows, me, t)
         at = enc.G0 + enc.ZD + enc.GX
         if fast:  # (View.priv's numbers: the per-side block made by view_step)
             if opp is not None:

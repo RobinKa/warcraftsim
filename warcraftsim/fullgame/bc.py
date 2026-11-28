@@ -822,6 +822,7 @@ def apply_run(cfg: dict) -> None:
     fx.ACTIVE_F = _int(cfg.get("features")) or fx.F
     os.environ["WARCRAFTSIM_FEATURES"] = str(fx.ACTIVE_F)
     fx.set_inputs(_int(cfg.get("inputs")) or 1, _float(cfg.get("opsd_share")) > 0 or _float(cfg.get("opsd_coef")) > 0)
+    fx.set_inputs_summary(_int(cfg.get("inputs_summary")))  # (--inputs-summary: the demonstrations' rows fill them too)
     fx.set_masks(_int(cfg.get("tech_mask")), _int(cfg.get("valid_mask")))
     fx.set_neutral(_int(cfg.get("neutral")))
     fx.set_macros(_int(cfg.get("macros")))

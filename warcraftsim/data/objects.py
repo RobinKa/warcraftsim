@@ -7,6 +7,7 @@ facts (race, cost, hit points) without asking the game.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -179,6 +180,33 @@ def combat_stats() -> dict[str, CombatStats]:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(out, indent=0))
     return {k: CombatStats(**v) for k, v in json.loads(cache.read_text()).items()}
+
+
+@lru_cache(maxsize=1)
+def air_hitters() -> frozenset[str]:
+    """The unit types with a weapon in use that hits air (UnitWeapons: weapon k in use when weapsOn has bit k, "air"
+    among its targs; cached in the cache dir). combat_stats' hits_air reads the first weapon alone: a gryphon rider's and
+    a frost wyrm's second hits air (weapsOn 3), a siege engine's only after its research (weapsOn 1, targs2 "air")."""
+    cache = paths.CACHE_DIR / "air_hitters.json"
+    if cache.exists():
+        return frozenset(json.loads(cache.read_text()))
+    with GameArchives() as g:
+        rows = parse_slk(g.read("Units\\UnitWeapons.slk").decode("latin-1"))
+    key = next(iter(rows[0]))  # (the id column, as combat_stats reads it)
+    out = []
+    for r in rows:
+        uid = r.get(key)
+        try:
+            on = int(float(str(r.get("weapsOn", "0")).strip() or 0))
+        except ValueError:
+            continue
+        if uid and len(uid) == 4 and any(on >> k & 1 and "air" in str(r.get(f"targs{k + 1}", "")) for k in (0, 1)):
+            out.append(uid)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.with_suffix(f".tmp{os.getpid()}")  # (actors start together: a whole file or none)
+    tmp.write_text(json.dumps(sorted(out)))
+    tmp.replace(cache)
+    return frozenset(out)
 
 
 @lru_cache(maxsize=1)

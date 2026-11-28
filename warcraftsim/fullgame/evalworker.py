@@ -131,6 +131,7 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            "scripted_reset": _flag(c.get("scripted_reset", 0)), "native_obs": _flag(c.get("native_obs", 1)),
            "game_nice": num("game_nice", 10, int), "game_cuts": exact_cuts(num("game_cuts", 0, int)) or None,  # (never approximations)
            "features": num("features", fx.F, int), "inputs": num("inputs", 1, int),  # (--inputs, the masks)
+           "inputs_summary": num("inputs_summary", 0, int),  # (--inputs-summary: the global vector's width)
            "tech_mask": num("tech_mask", 0, int), "valid_mask": num("valid_mask", 0, int), "neutral": num("neutral", 0, int), "macros": num("macros", 0, int), "spells": num("spells", 0, int), "shop_items": num("shop_items", 0, int), "full_vocab": num("full_vocab", 0, int), "obs_full": num("obs_full", 0, int), "fine_points": num("fine_points", 0, int),
            "macros_off": "" if c.get("macros_off") in (None, "None") else str(c.get("macros_off")),
            "econ_masks": num("econ_masks", 0, int),
@@ -216,6 +217,7 @@ def worker_main(wid: int, cfg: dict, games: int, keys: dict, host: str, q, stop)
     fx.set_bounds(cfg.get("map_bounds"))  # (--order-masks bit 16: the map's bounds; None without it)
     fx.set_z(cfg.get("z_dim", 0))
     fx.set_inputs(cfg.get("inputs", 1), bool(cfg.get("privileged")))
+    fx.set_inputs_summary(cfg.get("inputs_summary", 0))  # (--inputs-summary: the global vector's width)
     fx.set_masks(cfg.get("tech_mask", 0), cfg.get("valid_mask", 0))
     fx.set_neutral(cfg.get("neutral", 0))
     fx.set_macros(int(cfg.get("macros", 0) or 0))
@@ -324,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     fx.ACTIVE_F = cfg["features"]
     os.environ["WARCRAFTSIM_FEATURES"] = str(cfg["features"])
     fx.set_inputs(cfg["inputs"], bool(cfg["privileged"]))  # (before the networks: model.load gives older ones the new inputs)
+    fx.set_inputs_summary(cfg.get("inputs_summary", 0))  # (--inputs-summary: before the networks too)
     fx.set_masks(cfg["tech_mask"], cfg["valid_mask"])
     fx.set_neutral(cfg["neutral"])
     fx.set_macros(int(cfg.get("macros", 0) or 0))

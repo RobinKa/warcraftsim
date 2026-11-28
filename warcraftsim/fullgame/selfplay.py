@@ -791,6 +791,7 @@ def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> Non
         torch.set_num_threads(2)
         alive = lambda: os.getppid() == cfg["learner_pid"]  # noqa: E731
     fx.set_inputs(cfg.get("inputs", 1), bool(cfg.get("privileged")))  # (the rows' width, the snapshots' inputs: model.load)
+    fx.set_inputs_summary(cfg.get("inputs_summary", 0))  # (--inputs-summary: the global vector's width)
     fx.set_masks(cfg.get("tech_mask", 0), cfg.get("valid_mask", 0))
     fx.set_neutral(cfg.get("neutral", 0))
     fx.set_macros(int(cfg.get("macros", 0) or 0))
@@ -3291,6 +3292,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         **(bots[side].hero_rule_counts() if side in bots and (fx.HERO_ESCAPE or fx.CAMP_MASK) else {}),
         # (each of the learner's hero deaths: play.BCAgent._hero_death's record; logging only)
         **({"hero_deaths": bots[side].hero_deaths} if side in bots and getattr(bots[side], "hero_deaths", None) else {}),
+        # (--inputs-summary: the enemy towers the learner's side knows at the end, its View.summary's fortress)
+        **({"towers_seen": bots[side].view.towers_seen()}
+           if side in bots and fx.SUMMARY and getattr(bots[side], "view", None) is not None else {}),
         # (--order-masks 2: the toggle classes the view's mask turned off, summed over the game's steps)
         **({"toggles_masked": bots[side].view.toggles.masked}
            if side in bots and getattr(getattr(bots[side], "view", None), "toggles", None) is not None else {}),
@@ -3502,6 +3506,8 @@ def actor_main(wid: int, cfg: dict, out_q, stop, render_q, conns: list | None = 
     fx.set_bounds(cfg.get("map_bounds"))  # (--order-masks bit 16: the map's bounds; None without it)
     fx.set_z(cfg.get("z_dim", 0))  # (and the global vector's strategy block)
     fx.set_inputs(cfg.get("inputs", 1), bool(cfg.get("privileged")))  # (and the inputs: --inputs, the masks, --opsd-*)
+    fx.set_inputs_summary(cfg.get("inputs_summary", 0))  # (--inputs-summary: the global vector's width; the box's games
+    # take it from the gateway's cfg, remoteactor.actor_settings)
     fx.set_masks(cfg.get("tech_mask", 0), cfg.get("valid_mask", 0))
     fx.set_neutral(cfg.get("neutral", 0))
     fx.set_macros(int(cfg.get("macros", 0) or 0))
@@ -5356,10 +5362,11 @@ def load_optimizer(opt, checkpoint: Path, device, lr: float, net: FullGameNet | 
         # the policy's inputs grown in the middle (model.grow_glob): its state the same way (padded at the end, the
         # clock's and the privileged inputs' columns had taken others' state)
         from .model import glob_layout, grow_glob
-        _, gx_old, z_old, G_old = glob_layout(torch.load(checkpoint, map_location="cpu", weights_only=False))
-        for k, v in list(opt.state[w].items()):
-            if torch.is_tensor(v) and v.dim() == 2 and v.shape[0] == w.shape[0] and v.shape[1] < w.shape[1]:
-                grown = grow_glob(v, net.config, gx_old, z_old, G_old)
+        old_ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        _, gx_old, z_old, G_old = glob_layout(old_ck)
+        for k, v in list(opt.state[w].items()):  # (--inputs-summary's columns cut too: a restart without them)
+            if torch.is_tensor(v) and v.dim() == 2 and v.shape[0] == w.shape[0] and v.shape[1] != w.shape[1]:
+                grown = grow_glob(v, net.config, gx_old, z_old, G_old, bool(old_ck["config"].get("privileged")))
                 if grown.shape == w.shape:  # (else padded at the end, below)
                     opt.state[w][k] = grown
     head = net.value_head[-1] if net is not None and getattr(net, "vbins", 0) else None
@@ -5883,6 +5890,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--inputs", type=int, default=1, help="2: also each hero's abilities (level, ready, cooldown, "
                     "learnable) and items, what each building makes, and the time of day (features.set_inputs; older "
                     "checkpoints read them with zero weights)")
+    ap.add_argument("--inputs-summary", type=int, default=0, help="1 (with --inputs 2 or 3): 15 summary numbers more in "
+                    "the global vector after the clock, from what the player sees (features.View.summary): the enemy "
+                    "towers it knows, their hit points and those near the enemy's main hall; the enemy air seen in the "
+                    "last 60 s and its cost, its own units that hit air and their cost; its gold workers per worked mine "
+                    "(mean, max), its workers on gold, on lumber, idle and building, its gold and lumber gathered in the "
+                    "last 60 s (docs/proposals/loss-analysis-2026-11-28.md, item 3). A network loaded without them reads "
+                    "them with zero weights (model.adapt_config); 0: the global vector as before")
     ap.add_argument("--neutral", type=int, default=0, help="the neutral buildings' wares as orders (a tavern's heroes, "
                     "mercenaries, the goblin merchant's items: protocol.Buy) and the tavern heroes' skills and spells "
                     "(neutral.py: every network loaded grows to the extended vocabulary); 2: no mercenaries")
@@ -6707,6 +6721,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--valid-mask reads the hero features: --inputs 2")
     fx.set_inputs(args.inputs, args.opsd_share > 0 or args.opsd_coef > 0)  # (before any network is loaded: model.load
     # gives older ones the new inputs; --opsd-*: the privileged channels)
+    if args.inputs_summary and args.inputs < 2:
+        ap.error("--inputs-summary puts its numbers after the clock: --inputs 2 or 3")
+    fx.set_inputs_summary(args.inputs_summary)  # (before any network is loaded: model.adapt_config gives them zero weights)
     fx.set_masks(args.tech_mask, args.valid_mask)
     fx.set_neutral(args.neutral)
     fx.set_macros(args.macros)
@@ -7238,7 +7255,7 @@ def main(argv: list[str] | None = None) -> int:
            "unit_credit": args.unit_credit, "unit_gamma": args.unit_gamma, "upgo": args.upgo,
            "hero_level_value": args.hero_level_value,
            "features": args.features, "eval_checkpoints": [str(c) for c in args.eval_checkpoints or []],
-           "inputs": args.inputs, "tech_mask": args.tech_mask, "valid_mask": args.valid_mask, "neutral": args.neutral, "macros": args.macros, "spells": args.spells, "shop_items": args.shop_items, "full_vocab": args.full_vocab, "obs_full": args.obs_full, "fine_points": args.fine_points, "macros_off": args.macros_off, "econ_masks": args.econ_masks, "order_masks": args.order_masks, "value_tax": args.value_tax, "expand_lesson": args.expand_lesson, "expand_lesson_from": args.expand_lesson_from, "expand_lesson_share": args.expand_lesson_share, "expand_lesson_reserve": args.expand_lesson_reserve, "expand_lesson_until": args.expand_lesson_until, "saturation_lesson": args.saturation_lesson, "z_decided": args.z_decided, "burrow_lesson": args.burrow_lesson, "militia_lesson": args.militia_lesson, "army_lesson": args.army_lesson, "upgrade_lesson": args.upgrade_lesson, "creep_lesson": args.creep_lesson, "creep_lesson_cap": args.creep_lesson_cap, "creep_lesson_until": args.creep_lesson_until, "hunt_press": args.hunt_press, "hunt_lesson": args.hunt_lesson, "spell_lesson": args.spell_lesson, "attack_lesson": args.attack_lesson, "first_hero_weights": args.first_hero_weights, "worker_value": args.worker_value, "hero_xp_value": args.hero_xp_value, "eval_replay_every": args.eval_replay_every, "building_hp_value": args.building_hp_value, "unit_hp_value": args.unit_hp_value, "lesson_time_scale": args.lesson_time_scale, "revive_lesson": args.revive_lesson, "eval_human": args.eval_human, "teach": args.teach, "privileged": args.opsd_share > 0 or args.opsd_coef > 0,
+           "inputs": args.inputs, "inputs_summary": args.inputs_summary, "tech_mask": args.tech_mask, "valid_mask": args.valid_mask, "neutral": args.neutral, "macros": args.macros, "spells": args.spells, "shop_items": args.shop_items, "full_vocab": args.full_vocab, "obs_full": args.obs_full, "fine_points": args.fine_points, "macros_off": args.macros_off, "econ_masks": args.econ_masks, "order_masks": args.order_masks, "value_tax": args.value_tax, "expand_lesson": args.expand_lesson, "expand_lesson_from": args.expand_lesson_from, "expand_lesson_share": args.expand_lesson_share, "expand_lesson_reserve": args.expand_lesson_reserve, "expand_lesson_until": args.expand_lesson_until, "saturation_lesson": args.saturation_lesson, "z_decided": args.z_decided, "burrow_lesson": args.burrow_lesson, "militia_lesson": args.militia_lesson, "army_lesson": args.army_lesson, "upgrade_lesson": args.upgrade_lesson, "creep_lesson": args.creep_lesson, "creep_lesson_cap": args.creep_lesson_cap, "creep_lesson_until": args.creep_lesson_until, "hunt_press": args.hunt_press, "hunt_lesson": args.hunt_lesson, "spell_lesson": args.spell_lesson, "attack_lesson": args.attack_lesson, "first_hero_weights": args.first_hero_weights, "worker_value": args.worker_value, "hero_xp_value": args.hero_xp_value, "eval_replay_every": args.eval_replay_every, "building_hp_value": args.building_hp_value, "unit_hp_value": args.unit_hp_value, "lesson_time_scale": args.lesson_time_scale, "revive_lesson": args.revive_lesson, "eval_human": args.eval_human, "teach": args.teach, "privileged": args.opsd_share > 0 or args.opsd_coef > 0,
            "opsd_share": args.opsd_share, "opsd_coef": args.opsd_coef,
            "scenarios": [x for x in args.scenarios.split(",") if x], "scenario_share": args.scenario_share,
            "late_capture": args.late_capture, "late_minutes": [float(x) for x in args.late_minutes.split(",")], "late_from": args.late_from, "research_value": args.research_value, "real_agents": args.real_agents,
