@@ -3288,8 +3288,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             "gold_full_lumber": getattr(bots[side], "gold_full_lumber", 0),
             "gold_full_steps": getattr(bots[side].view, "gold_full_steps", 0)}
            if side in bots and fx.GOLD_CAP and races[side] in fx.GOLD_CAP_WORKERS else {}),
-        # (--econ-masks bits 1024, 2048: town portal escapes sent and landed, heroes' attacks into too strong camps not sent)
-        **(bots[side].hero_rule_counts() if side in bots and (fx.HERO_ESCAPE or fx.CAMP_MASK) else {}),
+        # (--econ-masks bits 1024, 2048: town portal escapes sent and landed, heroes' attacks into too strong camps not sent;
+        # 8192: buys and town portal sales not sent, the item classes masked)
+        **(bots[side].hero_rule_counts() if side in bots and (fx.HERO_ESCAPE or fx.CAMP_MASK or fx.BUY_MASK) else {}),
         # (each of the learner's hero deaths: play.BCAgent._hero_death's record; logging only)
         **({"hero_deaths": bots[side].hero_deaths} if side in bots and getattr(bots[side], "hero_deaths", None) else {}),
         # (--inputs-summary: the enemy towers the learner's side knows at the end, its View.summary's fortress)
@@ -6152,7 +6153,19 @@ def main(argv: list[str] | None = None) -> int:
                     "Episode rows: tp_escapes, tp_escapes_home (the hero by its hall after the cast), "
                     "hero_camp_masked; a hero death within 30 s of an escape has escape_s. 4096 (with 1024; "
                     "features.ESCAPE_LATE): the escape below 15%% of the hero's hit points instead of 35%% (the portal's "
-                    "cast makes the hero immune: it need only start before the death)")
+                    "cast makes the hero immune: it need only start before the death). 8192 (features.BUY_MASK; the items "
+                    "analysis of 2026-11-29: a buy is a committed walk, a median 25 s to the merchant, 34%% never "
+                    "delivered, the hero dead within 30 s after 16-24%%), no detours, no futile buys: a hero's item "
+                    "bought only with a shop that sells it (its race's finished shop, the goblin merchant) within 1,000 "
+                    "of it (shopitems.BUY_NEAR), no dust of appearance before the player has seen an enemy unit that can "
+                    "turn invisible (blademaster, shade, sorceress, crypt fiend, archer, huntress, priestess of the "
+                    "moon), never the tome of retraining, no second town portal or dust while the hero holds one; with "
+                    "1024 no town portal sold. In the network's mask while no hero of the player's may buy it "
+                    "(View.buy_masks: acting and the update alike), the hero given the order checked by the agent (not "
+                    "sent); the teacher's town portal lesson only within 1,000 of the merchant. Episode rows: "
+                    "buys_masked (by reason: tome, dust, held, far), sells_masked, buy_classes_masked. Always, the bit "
+                    "or not: an escape or a town portal ends a buy walk (the policy's orders reach the hero after the "
+                    "cast)")
     ap.add_argument("--order-masks", type=int, default=0, help="orders the game refuses, masked (ordermasks.py; bug "
                     "finder 10: fgself-225's refused orders). Bit 1: a unit-target spell's or ability's target only on "
                     "the entities its AbilityData targs1 lets it take (its side, the caster itself, a building, air or "

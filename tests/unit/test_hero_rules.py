@@ -117,7 +117,7 @@ def test_the_flags_are_bits_1024_and_2048():
     assert fx.HERO_ESCAPE and fx.CAMP_MASK and not fx.GOLD_CAP and fx.FUTILE_MASK
     assert not fx.ESCAPE_LATE
     fx.set_econ_masks(8191)
-    assert fx.ESCAPE_LATE and fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP
+    assert fx.ESCAPE_LATE and fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP and not fx.BUY_MASK
 
 
 # --- bit 1024: the town portal escape ---------------------------------------------------------------------------------

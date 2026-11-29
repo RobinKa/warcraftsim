@@ -638,17 +638,38 @@ class BCAgent:
                     out.append(TargetOrder(altar, REVIVE, self.view.dead_heroes[oid]))
             elif kind == fx.UNIT and oid >= TYPE_CODE and is_ware(oid):  # bought at a neutral building (neutral.py):
                 shop = sel[int(tgt[i])]                    # the one pointed at, if it sells it, else the nearest that
+                # (--econ-masks bit 8192: an item only from a shop within BUY_NEAR of the hero, and none that
+                # shopitems.buy_masked refuses: not sent, what it did; buys_masked by reason. View.buy_masks masked the
+                # classes no hero could buy; this is the hero given the order)
+                reach = _shopitems().BUY_NEAR if fx.BUY_MASK and oid in _shopitems().ITEM_CODES else None
+                why = (_shopitems().buy_masked(oid, sel[i], getattr(self.view, "invis_seen", False)) if reach is not None
+                       else None)
                 if fx.SHOP_ITEMS and oid in _shopitems().ITEM_CODES:  # (--shop-items: the side's own race shop, or the
                     # merchant; with a free slot and the money, the step's budget as for any paid order)
                     si = _shopitems()
-                    shop = si.pick_shop(sel, oid, i, int(tgt[i]), st["n_own"], fx.RACES[self.view.races[self.player]],
-                                        self.t * self.view.step_seconds)
+                    race, now = fx.RACES[self.view.races[self.player]], self.t * self.view.step_seconds
+                    shop = None if why else si.pick_shop(sel, oid, i, int(tgt[i]), st["n_own"], race, now, reach)
+                    if shop is None and why is None and reach is not None and si.pick_shop(
+                            sel, oid, i, int(tgt[i]), st["n_own"], race, now) is not None:
+                        why = "far"  # (a shop sells it, farther: the walk)
                     if shop is not None and (si.full(sel[i]) or not pay(c)):
                         shop = None
                     if shop is None:
                         self.futile_orders = getattr(self, "futile_orders", 0) + 1
-                elif not sells(int(shop[fx.C_TYPE]), oid):  # does (a new order's pointer has no reason to pick the
-                    shop = nearest_shop(sel, oid, sel[i])  # tavern: no hire in thousands of games)
+                else:
+                    if not sells(int(shop[fx.C_TYPE]), oid):  # does (a new order's pointer has no reason to pick the
+                        shop = nearest_shop(sel, oid, sel[i])  # tavern: no hire in thousands of games)
+                    if reach is not None:  # (the merchant's items without --shop-items)
+                        if why is None and shop is not None and not self._within(shop, sel[i], reach):
+                            near = nearest_shop(sel, oid, sel[i])
+                            shop = near if near is not None and self._within(near, sel[i], reach) else None
+                            why = None if shop is not None else "far"
+                        if why is not None:
+                            shop = None
+                            self.futile_orders = getattr(self, "futile_orders", 0) + 1
+                if why is not None:
+                    masked = self.__dict__.setdefault("buys_masked", {})
+                    masked[why] = masked.get(why, 0) + 1
                 hero = fx.is_hero_code(fx.rawcode(oid))
                 hiring = self.__dict__.setdefault("hiring", {})
                 if hero and (hiring or oid in built or not pay(c)):  # (one tavern hire at a time: 60% of the games with
@@ -754,6 +775,11 @@ class BCAgent:
             verb, slot = ch.item[c]
             if len(row) <= fx.C_ITEM0 + slot or not row[fx.C_ITEM0 + slot]:
                 return False
+            if verb == "sell" and fx.BUY_MASK and fx.HERO_ESCAPE and int(row[fx.C_ITEM0 + slot]) == PORTAL_ITEM:
+                # (--econ-masks bit 8192 with 1024: no town portal sold, the escape reads it; 15 of 124 sell or give
+                # orders in 200 traces sold one. fullvocab.Checks.mask masked the slot's sale while no hero held another)
+                self.sells_masked = getattr(self, "sells_masked", 0) + 1
+                return False
             if verb == "drop":
                 x, y = fx.bins_world(bx, by, self.view.sign)
                 return DropItem(unit, slot, x, y)
@@ -781,6 +807,13 @@ class BCAgent:
         if oid >= TYPE_CODE and kind == fx.UNIT and fx.rawcode(oid) in ch.extra_items:  # (its race's own shop, finished)
             shops = alive[np.isin(alive[:, fx.C_TYPE], fv.RACE_SHOP_CODES)]
             t = nearest(shops)
+            if t is not None and fx.BUY_MASK:  # (--econ-masks bit 8192: as commands' buy path, the shop within reach)
+                why = _shopitems().buy_masked(oid, row, getattr(self.view, "invis_seen", False),
+                                                self._within(t, row, _shopitems().BUY_NEAR))
+                if why is not None:
+                    masked = self.__dict__.setdefault("buys_masked", {})
+                    masked[why] = masked.get(why, 0) + 1
+                    return False
             if t is None or (len(row) > fx.C_ITEM0 + 5 and (row[fx.C_ITEM0:fx.C_ITEM0 + 6] != 0).all()) or not pay(c):
                 return False
             return Buy(unit, int(t[fx.C_ID]), oid)
@@ -1075,15 +1108,19 @@ class BCAgent:
         return _lazy("herorules").camp_blocked(camps, rows, self.player, sel[i], x, y)
 
     def hero_rule_counts(self) -> dict:
-        """--econ-masks bits 1024 and 2048: the episode row's counts. tp_escapes: town portal escapes sent,
+        """--econ-masks bits 1024, 2048 and 8192: the episode row's counts. tp_escapes: town portal escapes sent,
         tp_escapes_home: those after which the hero stood by its hall; hero_camp_masked: heroes' attacks into a creep camp
-        too strong for them not sent."""
+        too strong for them not sent; buys_masked ({reason: n}), sells_masked, buy_classes_masked: bit 8192's."""
         out = {}
         if fx.HERO_ESCAPE:
             out["tp_escapes"] = getattr(self, "tp_escapes", 0)
             out["tp_escapes_home"] = getattr(self, "tp_escapes_home", 0)
         if fx.CAMP_MASK:
             out["hero_camp_masked"] = getattr(self, "hero_camp_masked", 0)
+        if fx.BUY_MASK:  # (bit 8192: the buy orders not sent by reason, shopitems.BUY_REASONS; the town portal sales not
+            out["buys_masked"] = dict(getattr(self, "buys_masked", {}))  # sent; the item classes the network's mask
+            out["sells_masked"] = getattr(self, "sells_masked", 0)        # took out, summed over the steps)
+            out["buy_classes_masked"] = getattr(self.view, "buy_classes_masked", 0) if self.view is not None else 0
         return out
 
     def _to_trees(self, unit: int, current: int, gold, mine: int, xy: tuple) -> Command | None:
