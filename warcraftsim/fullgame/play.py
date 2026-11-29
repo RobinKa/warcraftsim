@@ -147,6 +147,9 @@ PICKUP_COMMIT_STEPS = 8  # (a hero sent to pick up an item: 4 s to walk there, m
 # unless it picks something up before)
 BUY_COMMIT_STEPS = 120  # (a unit sent to buy: 60 s to walk there, the harness keeps the purchase pending meanwhile; a
 # worker from its start reached the tavern, unseen, in 77 steps)
+BUY_JUMP, BUY_SPEED = 600.0, 522.0  # (a buyer moved farther than this plus the engine's top speed times the seconds since it
+# was seen last was moved, not walking: a town portal's ~3,000-8,000, a staff of teleportation's; its walk is over,
+# _end_buy. A hero walks 270-320 a second, ~150 a step)
 FRAME_NEAR = 450.0  # (a worker repairing this near a frame of its player's constructs it: recorded human games, the
 # repairing builder's distance to its frame's centre a median 113-280 by type, a town hall's 280)
 
@@ -1027,6 +1030,7 @@ class BCAgent:
         out: dict[int, Command] = {}
         for hid, slot, x, y in got:
             out[hid] = UseItem(hid, slot, x=x, y=y)
+            self._end_buy(hid)  # (a buy walk under way ends: the policy's orders after the cast, not 60 s on)
             casting[hid] = self.t + _shopitems().PORTAL_STEPS
             escaped[hid] = self.t
             landing[hid] = (self.t, x, y)
@@ -1286,6 +1290,7 @@ class BCAgent:
             return UseItem(unit, slot, target=how[1])
         if item == si.code("stwp"):
             self.__dict__.setdefault("casting_until", {})[unit] = self.t + si.PORTAL_STEPS
+            self._end_buy(unit)  # (as an escape's: no walk to buy after the cast)
         return UseItem(unit, slot, x=how[1], y=how[2])
 
     def _count_items(self, rows: np.ndarray, events, now: float = 0.0) -> None:
@@ -1358,6 +1363,23 @@ class BCAgent:
         start = getattr(self.view, "start", None)
         return start is not None and any(abs(start[0] - sx) < 1.0 and abs(start[1] - sy) < 1.0 for sx, sy in fx.STARTS)
 
+    @staticmethod
+    def _within(a: np.ndarray, b: np.ndarray, reach: float) -> bool:
+        """Rows a and b within `reach` of each other."""
+        return (float(a[fx.C_X]) - float(b[fx.C_X])) ** 2 + (float(a[fx.C_Y]) - float(b[fx.C_Y])) ** 2 <= reach * reach
+
+    def _end_buy(self, unit: int) -> None:
+        """A unit's walk to buy over: an escape's or the policy's town portal cast, or the unit moved by more than it can
+        walk (_release_buyers). Its commitment (buying_since: committed) and the purchase's bookkeeping go, so the policy's
+        orders reach it again once the cast is over (casting_until); the harness forgets its pending purchase at an item's
+        use (w3sim.j op 7). An escape during a buy walk had left the hero committed at home until BUY_COMMIT_STEPS after
+        the buy order, 60 s: 23 of 209 point uses of an item in bursts 241-273's traces came within 60 s of the same hero's
+        buy order (docs/proposals/items-analysis-2026-11-29.md, proposal 1)."""
+        for k in ("buying_since", "buy_near", "buy_pos", "buying_at", "hiring"):
+            got = self.__dict__.get(k)
+            if got:
+                got.pop(unit, None)
+
     def committed(self, unit: int) -> bool:
         """A worker busy with a building order (features.building) for less than BUILD_COMMIT_STEPS, or a unit
         on its way to buy at a neutral building for less than BUY_COMMIT_STEPS (another order every half second
@@ -1380,18 +1402,29 @@ class BCAgent:
         pos = {int(u): (float(x), float(y)) for u, x, y in sel[:, [fx.C_ID, fx.C_X, fx.C_Y]].tolist()}
         near = self.__dict__.setdefault("buy_near", {})
         hiring = getattr(self, "hiring", {})
+        last = self.__dict__.setdefault("buy_pos", {})  # (unit -> the step and place it was seen at last: a jump)
+        step_s = getattr(self.view, "step_seconds", 0.5)
         for unit, (t0, sx, sy) in list(buying.items()):
             p = pos.get(unit)
+            was = last.get(unit)
+            if p is not None and was is not None and (p[0] - was[1]) ** 2 + (p[1] - was[2]) ** 2 > (
+                    BUY_JUMP + BUY_SPEED * step_s * (self.t - was[0])) ** 2:
+                self._end_buy(unit)  # (moved farther than it walks: a town portal, a staff, the engine's own use; dead:
+                continue  # not in `sel`, below)
+            if p is not None:
+                last[unit] = (self.t, p[0], p[1])
             if p is None or self.t - t0 >= BUY_COMMIT_STEPS:
                 buying.pop(unit, None)
                 near.pop(unit, None)
                 hiring.pop(unit, None)
+                last.pop(unit, None)
             elif (p[0] - sx) ** 2 + (p[1] - sy) ** 2 < BUY_REACH ** 2:
                 near[unit] = near.get(unit, 0) + 1
                 if near[unit] >= BUY_ARRIVED:
                     buying.pop(unit, None)
                     near.pop(unit, None)
                     hiring.pop(unit, None)
+                    last.pop(unit, None)
 
     def act(self, obs: Observation, t: int) -> list[Command]:
         st = self.observe(obs, t)

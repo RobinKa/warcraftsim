@@ -184,6 +184,67 @@ def test_a_hurt_falling_hero_losing_away_from_home_ports_to_its_hall(masks):
         "tp_escapes": 1, "tp_escapes_home": 1, **({"hero_camp_masked": 0} if masks & 2048 else {})}
 
 
+MERCHANT_XY = (-256.0, -3328.0)  # (the goblin merchant's place on Echo Isles)
+
+
+@pytest.mark.parametrize("masks", [1024, 1024 | 4096 | 8192])
+def test_an_escape_ends_a_buy_walk(masks):
+    """An escape during a buy walk (the hero committed for BUY_COMMIT_STEPS, 60 s, after its buy order: play.BCAgent.
+    committed) ends the walk: once the cast is over the policy's orders reach the hero again. They had waited at home until
+    60 s after the buy order (23 of 209 point item uses in the traces within 60 s of the hero's buy order)."""
+    from warcraftsim.fullgame.play import BUY_COMMIT_STEPS
+    from warcraftsim.fullgame.shopitems import PORTAL_STEPS
+    fx.set_econ_masks(masks)
+    bot = _bot()
+    bot.buying_since = {HERO: (-4, *MERCHANT_XY)}  # (sent to buy 2 s before: walking across the map)
+    bot.buying_at = {HERO: (code("stwp"), "ngme")}
+    hp = 90 if masks & 4096 else 200
+    st = _hurt_game(bot, hp_now=hp)
+    assert bot.committed(HERO)
+    cmds = _send(bot, st, {HERO: (ATTACK_POINT, AWAY)})
+    assert cmds == [UseItem(HERO, 0, x=HALL_XY[0], y=HALL_XY[1])]
+    assert not bot.buying_since and not bot.buying_at  # (the walk over; the harness forgets it at the use, op 7)
+    bot.accepted(cmds, [False])
+    home = (HALL_XY[0] + 300, HALL_XY[1])
+    for t in range(5, 4 + PORTAL_STEPS):  # (the cast: the policy's orders wait, then it stands by its hall)
+        st = _step(bot, _rows(_hero(hp, *(AWAY if t < 14 else home), items=(), t=t), t=t), t)
+        assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == []
+    t = 4 + PORTAL_STEPS
+    assert t - (-4) < BUY_COMMIT_STEPS  # (before the fix: still committed here, and until step 116)
+    st = _step(bot, _rows(_hero(hp, *home, items=(), t=t), t=t), t)
+    assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == [PointOrder(HERO, MOVE_ID, *_point(bot, (0.0, 0.0)))]
+
+
+def test_a_buy_walk_holds_without_an_escape():
+    """No escape (bit 1024 off): the walk holds as before, the policy's orders to the hero not sent."""
+    fx.set_econ_masks(0)
+    bot = _bot()
+    bot.buying_since = {HERO: (-4, *MERCHANT_XY)}
+    st = _hurt_game(bot)
+    assert _send(bot, st, {HERO: (ATTACK_POINT, AWAY)}) == [] and bot.buying_since
+
+
+def test_a_jump_or_a_death_ends_a_buy_walk():
+    """A buyer moved farther than it can walk (a town portal or a staff the engine used, not the policy) or dead: its walk
+    is over, the policy's orders reach it (dead: the commitment is gone for its revival)."""
+    fx.set_econ_masks(0)
+    bot = _bot()
+    st = _step(bot, _rows(_hero(600, *AWAY), t=0), 0)
+    bot.buying_since = {HERO: (0, *MERCHANT_XY)}
+    assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == []  # (committed: on its way)
+    st = _step(bot, _rows(_hero(600, AWAY[0] - 150, AWAY[1] - 100, t=1), t=1), 1)  # (walked ~180 in a step)
+    assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == [] and bot.buying_since
+    st = _step(bot, _rows(_hero(600, AWAY[0] - 400, AWAY[1] - 300, t=3), t=3), 3)  # (~500 in two steps: walking still)
+    assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == [] and bot.buying_since
+    st = _step(bot, _rows(_hero(600, HALL_XY[0] + 300, HALL_XY[1], items=(), t=4), t=4), 4)  # (~3,300 in a step)
+    assert _send(bot, st, {HERO: (MOVE, (0.0, 0.0))}) == [PointOrder(HERO, MOVE_ID, *_point(bot, (0.0, 0.0)))]
+    assert not bot.buying_since and not bot.__dict__.get("buy_pos")
+    bot.buying_since = {HERO: (4, *MERCHANT_XY)}
+    st = _step(bot, _rows(_unit(HERO, "Hpal", fx.HERO | fx.DEAD, x=AWAY[0], y=AWAY[1], hp=0, maxhp=650, t=5), t=5), 5)
+    _send(bot, st, {})
+    assert not bot.buying_since
+
+
 def test_the_escape_goes_out_without_a_policy_order_and_others_orders_stay():
     fx.set_econ_masks(1024)
     bot = _bot()
@@ -448,3 +509,12 @@ def test_the_episode_row_takes_the_counts():
     src = (paths.REPO_ROOT / "warcraftsim" / "fullgame" / "selfplay.py").read_text()
     body = src[src.index("def play_one("):src.index("def film_game(")]
     assert "bots[side].hero_rule_counts()" in body
+
+
+def test_the_harness_forgets_a_purchase_at_an_items_use():
+    """w3sim.j op 7 (an item's use) forgets the unit's purchase under way, before the use and whatever its answer (a town
+    portal's point use answers False and acts): an escape during a buy walk had left it pending at home."""
+    from warcraftsim import paths
+    src = (paths.REPO_ROOT / "warcraftsim" / "harness" / "w3sim.j").read_text()
+    op7 = src[src.index("    elseif op == 7 then"):src.index("    elseif op == 8 then")]
+    assert op7.index("call W3S_ForgetBuy(u)") < op7.index("UnitUseItemTarget")
