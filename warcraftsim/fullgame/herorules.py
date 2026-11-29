@@ -340,7 +340,10 @@ class CampSlots:
     def deaths(self, events: np.ndarray, rows: np.ndarray, player: int) -> None:
         """The step's death events (step, kind, a, b, c) of the slots' creeps -> kills (the killer's owner from the
         rows; none, or not the player's: anyone else's)."""
-        ev = events[events[:, 1] == DEATH]
+        ev = np.asarray(events, np.int64)  # (View.step hands its events on as lists of rows: fgself-275/276's actors
+        if ev.ndim != 2 or not len(ev):    # failed on every game with "list indices must be integers or slices")
+            return
+        ev = ev[ev[:, 1] == DEATH]
         for a, b in (ev[:, [2, 3]].tolist() if len(ev) else ()):
             s = self.slot_of.get(int(a))
             if s is None:

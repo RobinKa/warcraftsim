@@ -169,6 +169,17 @@ def test_camps_the_setup_removed_and_the_player_cleared(camps):
     assert view.camps_cleared() == []  # (the other player's kill)
 
 
+def test_death_events_as_lists(camps):
+    """View.step hands its events on as lists of rows (fgself-275/276: every game's actor failed with "list indices
+    must be integers or slices, not tuple"); an empty list too."""
+    view = _view()
+    view.camps(_rows(_hero(), _weak()), [], 0)
+    t = hr.CREEP_LOOK
+    dead = [_u(200, 12, "nkob", *WEAK_XY, SEE0, fx.DEAD, 0, 240)]
+    view.camps(_rows(_hero(), dead), [[t, 1, 200, 5, code("nkob")]], t)
+    assert view.camps_cleared() == [t * view.step_seconds]
+
+
 def test_the_memory_runs_without_bit_2048(camps):
     fx.set_econ_masks(0)
     assert not fx.CAMP_MASK
