@@ -8,6 +8,7 @@
         [--dry-run]          # (run it in the background: it waits for the checkpoint, stops the learner and the box,
                              # averages, prepares the burst and starts its evaluation worker)
     scripts/ops.py fork-check fgself-268
+    scripts/ops.py probe burst-probe
 
 status: the machine (disk, RAM, GPU memory, kernel Xid/MCE/OOM lines this boot), the learner and the box's service,
 the box's refusals of wrong code in the run's log, train.jsonl's last rows (steps, age, SPS, the losses' means), the
@@ -17,6 +18,8 @@ burst: the evaluation worker, each policy's untaxed insane score as a race-balan
 weighed alike), the handicap rungs, the current policy's head-to-head with each, long games against insane, the
 dashboard's ratings. budget: what the end of a run's step budget takes, in order (--dry-run prints the commands).
 fork-check: after a fork or a resume, its log's notes, its launch's code and the command that points the box at it.
+probe: a probe burst (burst_prep.py --probe-plans, fullgame/probe.py): each cell's score with its plan and without (its
+control), +- 1.96 SE, the difference in SEs, the matchup's controls pooled, and the sides' siege units, tiers and towers.
 """
 
 from __future__ import annotations
@@ -549,6 +552,24 @@ def cmd_burst(a) -> int:
     return 0
 
 
+def cmd_probe(a) -> int:
+    """A probe burst's read (scripts/burst_prep.py --probe-plans; fullgame/probe.py): each cell's score with its plan and
+    in its control games (+- 1.96 SE), the difference in SEs (the bar: 2), the matchup's controls pooled, and what the
+    sides built: the plan side's siege units, tier and heroes, the opponent's towers and tier."""
+    from warcraftsim.fullgame import probe
+    bd = a.root / "runs" / a.burst
+    rs = [r for f in ("episodes-remote.jsonl", "episodes.jsonl") for r in rows(bd / f) if r.get("probe_cell")]
+    W = evalworker(a.burst)
+    try:
+        spec = json.loads((bd / "burst.json").read_text()).get("probe") or {}
+    except (OSError, ValueError):
+        spec = {}
+    print(f"{a.burst} | worker {'RUNNING PID ' + str(W[0][0]) if W else 'gone'} | probe rows {len(rs)}"
+          + (f" | plans {spec.get('plans')} vs {spec.get('vs')}" if spec else ""))
+    print(probe.table(probe.summary(rs)) if rs else "no probe rows yet")
+    return 0
+
+
 # ----------------------------------------------------------------------------------------------------------- budget
 
 def checkpoints(run_dir: Path) -> list[int]:
@@ -736,6 +757,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--no-ratings", action="store_true", help="skip the dashboard's ratings")
     b.add_argument("--ratings-url", default=RATINGS_URL)
     b.set_defaults(fn=cmd_burst)
+    p = sub.add_parser("probe", help="a probe burst's read (burst_prep.py --probe-plans): plan vs control per cell")
+    p.add_argument("burst")
+    p.set_defaults(fn=cmd_probe)
     g = sub.add_parser("budget", help="the end of a run's budget: wait, stop, average, burst (run in the background)")
     g.add_argument("run")
     g.add_argument("--at", required=True, help="the budget in agent steps (54e6, 54M)")

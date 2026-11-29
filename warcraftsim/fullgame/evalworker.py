@@ -30,6 +30,11 @@ in runs/<run>/episodes-remote.jsonl; runs/<run>/remote-worker.json is its status
 ratings' "vs" games), played anew under today's rules; the list follows runs/<run>/gauntlet.json as the manager
 changes it (every half hour), without a relaunch.
 
+A probe burst (run.json's probe_plans: scripts/burst_prep.py --probe-plans, fullgame/probe.py): every game one of its
+cells, the current policy's side the plan's race against undead (itself, or probe_vs's checkpoint) or the AI, half of
+each cell's games with the plan as that side's target and half without; rows "probe_cell", "probe_plan", "probe_vs",
+eval_key "probe <cell>" (none rated); scripts/ops.py probe reads them.
+
 SIGUSR1 drains it: the games in flight finish (their rows written), no new ones start, then it exits (at most
 DRAIN_MINUTES). A row is written only when its game ends, and losses and ties last 3-5x as long as wins: games
 cut by a relaunch were mostly long ones, and 58 relaunches on 2026-10-24 had read a true 84% as ~89.5% (audit 7).
@@ -121,6 +126,7 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
     local = {str(local_path(p, main_root)): p for p in evals}
     from ..runtime.instance import exact_cuts
     from . import features as fx
+    from . import probe
     races = list(fx.RACES) if c.get("races", "all") == "all" else c["races"].split(",")
     cfg = {"run_dir": str(run_dir), "vocab": str(run_dir / "vocab.json"), "map": c.get("eval_map") or c["map"], "races": races,  # (--eval-map)
            "eval_fallback": 0,  # (the worker always plays: it is the other machine)
@@ -163,6 +169,11 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            "eval_replay_every": num("eval_replay_every", 0.0),  # (--eval-replay-every: replays for the Replays page)
            "eval_heuristic": num("eval_heuristic", 0.0), "heuristic_race": c.get("heuristic_race") or "orc", "heuristic_share": 0.0, "heuristic_strategy": "default",  # (the
            # current policy against the hand-written player: --eval-heuristic)
+           # (a probe burst, scripts/burst_prep.py --probe-plans: its cells, probe.parse_cells; every launch one of them.
+           # The opponent policy: --probe-vs's checkpoint here, by the run's own name in the rows, else the burst's own)
+           "probe_cells": probe.parse_cells(c.get("probe_plans") or ""),
+           "probe_vs": str(local_path(c["probe_vs"], main_root)) if c.get("probe_vs") else "",
+           "probe_vs_name": c.get("probe_vs") or "",
            "eval_guide": num("eval_guide", 0.0), "guide_capable": True,  # (--eval-guide: current+zg, this worker's only)
            "z_time_scale": num("z_time_scale", 1.0), "opd_share": 0.0, "opd_difficulty": c.get("opd_difficulty", "normal"),
            "shared_noise": num("shared_noise", 0.0), "float_penalty": num("float_penalty", 0.0),
@@ -198,7 +209,7 @@ class Rows:
         if e.get("eval_key") in self.keys:
             e["eval_key"] = self.keys[e["eval_key"]]
         e["host"] = self.host
-        if e.get("eval_key") in ("current", "current+z", "current+zg") or str(e.get("eval_key", "")).startswith("vs "):
+        if e.get("eval_key") in ("current", "current+z", "current+zg") or str(e.get("eval_key", "")).startswith(("vs ", "probe ")):
             e["version"] = self.infer.nets.version  # (the current policy's games: with a target too; audit 8)
         self.q.put(e)
 
@@ -321,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
     for path in keys:
         if not Path(path).exists():
             raise SystemExit(f"evaluation checkpoint {path} missing ({keys[path]} in the run)")
+    if cfg["probe_cells"]:  # (a probe burst: its opponent and the targets' item slots here, before any game)
+        if cfg["probe_vs"] and not Path(cfg["probe_vs"]).exists():
+            raise SystemExit(f"the probe's opponent {cfg['probe_vs']} missing ({cfg['probe_vs_name']} in the run)")
+        if not cfg["z_pool"] or not local_path(cfg["z_pool"], None).exists():
+            raise SystemExit(f"a probe needs the run's strategies (z_pool {cfg['z_pool']!r}): the targets' item slots")
     w = {k[1:]: cfg.pop(k) for k in list(cfg) if k.startswith("_")}
     if w["wine"]:  # (before any game or child process: they read the environment)
         wine.use_wine(w["wine"], w["fsync"], w["ntsync"])
@@ -356,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     first = newest_checkpoint(run_dir)  # the run's networks' strategy block (selfplay: the rows' width)
     cfg["z_dim"] = torch.load(first, map_location="cpu", weights_only=False)["config"].get("z", 0) if first else 0
     fx.set_z(cfg["z_dim"])
+    if cfg["probe_cells"] and not cfg["z_dim"]:
+        raise SystemExit("a probe's policy reads no strategy (its network's z is 0): its plans would go unseen")
     vocab = json.loads(Path(cfg["vocab"]).read_text())
     from .costs import order_costs
     from .trace import unit_values
@@ -377,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     split = [games // n_proc + (i < games % n_proc) for i in range(n_proc)]
     specs = [(cfg, n) for n in split]  # each process's settings and games: the run's evaluation, then the gauntlet's
     if g_games:  # (every launch the current policy against one of them, both ways round: game_loop's --eval-vs)
-        cfg_g = {**cfg, "eval_checkpoints": list(gauntlet), "eval_vs": 1.0, "eval_z": 0, "eval_guide": 0.0,
+        cfg_g = {**cfg, "eval_checkpoints": list(gauntlet), "eval_vs": 1.0, "eval_z": 0, "eval_guide": 0.0, "probe_cells": [],
                  "gauntlet_file": str(run_dir / "gauntlet.json")}
         n_g = max(1, -(-g_games // 2))
         specs += [(cfg_g, g_games // n_g + (i < g_games % n_g)) for i in range(n_g)]
@@ -401,7 +419,9 @@ def main(argv: list[str] | None = None) -> int:
     procs = [start(i) for i in range(n_proc)]
     print(f"evaluation worker {a.host} for {a.run}: {a.games} games in {n_proc} processes ({[n for _, n in specs]}) on "
           f"{cfg['device']}, policies current + {list(keys.values())}, against {cfg['eval_ai']} on {cfg['map']}"
-          + (f"; gauntlet ({g_games} games): the current policy against {gauntlet}" if g_games else ""), flush=True)
+          + (f"; gauntlet ({g_games} games): the current policy against {gauntlet}" if g_games else "")
+          + (f"; PROBE, every game one of the cells {[c['cell'] for c in cfg['probe_cells']]} against "
+             f"{cfg['probe_vs_name'] or 'itself'}, half of each with its plan" if cfg["probe_cells"] else ""), flush=True)
     t_status = t_ck = 0.0
     try:
         while not stopping and not (a.hours and time.time() - started > 3600 * a.hours):
