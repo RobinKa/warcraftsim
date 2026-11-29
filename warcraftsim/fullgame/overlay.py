@@ -226,6 +226,8 @@ class FullGameOverlay:
                     parts.append("research " + ", ".join(_name(c) for c in m["research"]))
                 if m.get("upgrade"):
                     parts.append("to " + ", ".join(_name(c) for c in m["upgrade"]))
+                if m.get("upgrading"):  # (a tower's upgrade: its new type is not known before it is done)
+                    parts.append("upgrading " + ", ".join(_name(c) for c in m["upgrading"]))
                 if m.get("build"):
                     parts.append("building " + ", ".join(f"{_name(c)} ×{n}" if n > 1 else _name(c)
                                                          for c, n in sorted(m["build"].items(), key=lambda kv: -kv[1])))
