@@ -857,6 +857,7 @@ def lab_stock() -> dict[str, float]:
 
 
 RACE_SHOP_CODES = tuple(code(c) for c in ("hvlt", "ovln", "utom", "eden"))
+PORTAL = code("stwp")  # (--econ-masks bit 8192 with 1024: not sold, Checks.mask)
 PAWN_SHOPS = tuple(code(c) for c in ("ngme", "nmrk"))  # (the neutral shops that buy items: Apit)
 _PAWN_SORTED = np.asarray(sorted(PAWN_SHOPS), np.int64)  # (features.isin's)
 LAB = code("ngad")
@@ -1038,16 +1039,21 @@ class Checks:
             items = [h[fx.C_ITEM0:fx.C_ITEM0 + 6] for h in fx.own_heroes(rows, view.player)]
         if len(item_idx):
             held = [any(h[k] != 0 for h in items) for k in range(6)]
+            # (--econ-masks bit 8192 with 1024: a slot's sale only of an item other than a town portal, the escape's;
+            # play.BCAgent._full checks the hero given the order)
+            sold = ([any(h[k] != 0 and h[k] != PORTAL for h in items) for k in range(6)]
+                    if fx.BUY_MASK and fx.HERO_ESCAPE else held)
             shop = None
             vals = avail[item_idx].tolist()
             for j, (verb, k) in enumerate(item_vk):
                 if not vals[j]:
                     continue
-                if held[k] and verb == "sell" and shop is None:  # (a shop that buys: a neutral one, or the race's own)
+                if sold[k] and verb == "sell" and shop is None:  # (a shop that buys: a neutral one, or the race's own)
                     shop = bool(fx.isin(rows[:, fx.C_TYPE], _PAWN_SORTED).any()) or any(
                         u[fx.O_TYPE] in RACE_SHOP_CODES and not u[fx.O_FL] & fx.CONSTRUCTING
                         for u in fx.own_list(rows, view.player))
-                vals[j] = held[k] and (verb != "give" or len(items) > 1) and (verb != "sell" or shop)
+                vals[j] = ((sold[k] if verb == "sell" else held[k]) and (verb != "give" or len(items) > 1)
+                           and (verb != "sell" or shop))
             avail[item_idx] = vals
         if self.pickup is not None and self.pickup < n_av and avail[self.pickup]:
             bit = 1 << view.player

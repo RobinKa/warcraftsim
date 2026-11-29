@@ -1877,6 +1877,9 @@ function W3S_ApplyOne takes integer at returns integer
     elseif op == 7 then
         set n = 7
         if W3S_Owned(u) then
+            // (an item's use ends a purchase under way, whatever the answer: a town portal's point use answers False and
+            // acts, and an escape during a buy walk had left the purchase pending at home; play.BCAgent._end_buy)
+            call W3S_ForgetBuy(u)
             if w3s_cmd[at + 6] != 0 then
                 set ok = UnitUseItemTarget(u, UnitItemInSlot(u, w3s_cmd[at + 3]), W3S_Unit(w3s_cmd[at + 6]))
             elseif w3s_cmd[at + 4] != 0 then

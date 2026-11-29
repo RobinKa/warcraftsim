@@ -770,6 +770,12 @@ CAMP_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 2048 > 0
 # ESCAPE_HP (the user: the town portal's cast makes the hero immune, so it need only start before the death; 272's
 # escapes: 9 deaths within 5.5 s of ~2,400)
 ESCAPE_LATE = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 4096 > 0
+# --econ-masks bit 8192 (shopitems.buy_masked; docs/proposals/items-analysis-2026-11-29.md, proposal 1: a purchase is a
+# committed walk, a median 25 s to the merchant, and the hero died within 30 s after 16-24% of them): a hero's buy only
+# with a shop that sells it within shopitems.BUY_NEAR, no dust before an enemy that can turn invisible is seen, no tome
+# of retraining, no second town portal or dust held, and with 1024 no town portal sold (BUY_MASK: View.buy_masks in the
+# network's mask, play.BCAgent for the hero given the order; fullvocab.Checks.mask and play.BCAgent._full the sale)
+BUY_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 8192 > 0
 GOLD_CAP_WORKERS = {"human": int.from_bytes(b"hpea", "big"), "orc": int.from_bytes(b"opeo", "big")}
 GOLD_CAP_HALLS = {r: tuple(int.from_bytes(c.encode(), "big") for c in ECON_WORKERS[r][1]) for r in GOLD_CAP_WORKERS}
 GOLD_FULL, GOLD_SATURATED = MINE_WORKERS, 6  # (the second: teacher.SATURATED's, tests/unit/test_gold_cap.py)
@@ -820,11 +826,15 @@ def set_econ_masks(v) -> None:
     no lone hero into a stronger creep camp (CAMP_MASK: a hero's attack within 600 of a camp its group is not twice as
     strong as, or stronger than the hero alone, is not sent: herorules.camp_blocked, play.BCAgent._into_camp), bit 4096
     with 1024 the escape below 15% of the hero's hit points instead of 35% (ESCAPE_LATE: herorules.ESCAPE_HP_LATE; the
-    portal's cast makes the hero immune). All races."""
+    portal's cast makes the hero immune), bit 8192 no detours, no futile buys (BUY_MASK: a hero's item bought only with a
+    shop that sells it within shopitems.BUY_NEAR of it, no dust of appearance before the player has seen an enemy unit
+    that can turn invisible, never the tome of retraining, no second town portal or dust held, and with bit 1024 no town
+    portal sold: View.buy_masks, play.BCAgent.commands, fullvocab.Checks.mask). All races."""
     global ECON_MASK, REVIVE_RESERVE, NE_LEAN, DETONATE_MASK, REPAIR_MASK, MILITIA_MASK, FUTILE_MASK, BURROW_MASK
-    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE
+    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE, BUY_MASK
     v = int(v or 0)
     HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE = bool(v & 1024), bool(v & 2048), bool(v & 4096)
+    BUY_MASK = bool(v & 8192)
     GOLD_CAP = bool(v & 512)
     TREE_HARVEST = bool(v & 256)
     BURROW_MASK = bool(v & 128)  # (bit 128: orc's burrows, View.chores and play.BCAgent)
@@ -1825,6 +1835,8 @@ class View:
         # player's (dual: the self-distillation's teacher sees it)
         self.privileged_act = self.dual = False
         self.techmask: TechMask | None = None
+        self.invis_seen = False  # (--econ-masks bit 8192: an enemy unit that can turn invisible seen this game, buy_masks)
+        self.buy_classes_masked = 0  # (... and the item buy classes the bit masked, summed over the game's steps)
         self.ghosts: dict[int, tuple[np.ndarray, int]] = {}  # (inputs 3) enemy unit -> its row when last seen, the step
         self.max_own = self.max_ent = 0  # the most own units and entities in view at a step (MAX_OWN, MAX_ENT: cut)
 
@@ -2376,6 +2388,55 @@ class View:
                 if c is not None and avail[c] and not any(use_ok(h[C_ITEM0 + k], kind, h) for h in heroes):
                     avail[c] = False
 
+    def buy_masks(self, rows: np.ndarray, avail: np.ndarray | None, t: int) -> None:
+        """--econ-masks bit 8192 (shopitems.buy_masked): invis_seen (an enemy unit of shopitems.INVIS_TYPES the player
+        sees, once this game), then each item's buy class out of `avail` (in place; None: that alone) while no hero of
+        the player's may buy it now: no shop that sells it within shopitems.BUY_NEAR of the hero (its race's finished
+        shop with what the item needs, the goblin merchant with the item in stock: shopitems.sold_near), dust before
+        invis_seen, the tome of retraining, a second town portal or dust held. The network's mask, acting and the update
+        alike; the hero given the order checked again by play.BCAgent.commands. buy_classes_masked: the classes taken out
+        here, summed over the game's steps."""
+        si, p = _mod("shopitems"), self.player
+        if not self.invis_seen:
+            other = rows[(rows[:, C_OWNER] == 1 - p) & ((rows[:, C_VIS] >> p) & 1 == 1)]
+            self.invis_seen = bool(len(other)) and bool(isin(other[:, C_TYPE], si.INVIS_SORTED).any())
+        if avail is None:
+            return
+        classes = self.enc.__dict__.get("buy_classes")
+        if classes is None:
+            classes = self.enc.buy_classes = si.buy_classes(self.enc.vocab)
+        live = [x for x in classes if x[0] < len(avail) and avail[x[0]]]
+        heroes = own_heroes(rows, p) if live else []
+        if not heroes:  # (no hero: no unit type may give them, the allowed table)
+            return
+        race = RACES[self.races[p]]
+        shop = int.from_bytes(si.RACE_SHOPS[race].encode(), "big")
+        own = own_list(rows, p)
+        shops = [(u[O_X], u[O_Y]) for u in own if u[O_TYPE] == shop and not u[O_FL] & CONSTRUCTING]
+        m = rows[(rows[:, C_TYPE] == si.MERCHANT_T) & (rows[:, C_FLAGS] & DEAD == 0)]
+        merchants = m[:, [C_X, C_Y]].tolist() if len(m) else []
+        dd = si.BUY_NEAR * si.BUY_NEAR
+        near = [(any((h[C_X] - x) ** 2 + (h[C_Y] - y) ** 2 <= dd for x, y in shops),
+                 any((h[C_X] - x) ** 2 + (h[C_Y] - y) ** 2 <= dd for x, y in merchants)) for h in heroes]
+        if not any(a or b for a, b in near):  # (no hero by a shop, most steps: heroes are within 1,500 of the merchant in
+            for c, _, _ in live:              # 1% of the captured states, within 900 of their own shop in 8-14%)
+                avail[c] = False
+            self.buy_classes_masked += len(live)
+            return
+        now = t * self.step_seconds
+        have: list = []
+
+        def done() -> set:  # (the player's finished buildings as techtree.counts_as: only for an item's needs, once)
+            if not have:
+                have.append(_mod("techtree").counts_as({rawcode(u[O_TYPE]) for u in own
+                                                        if u[O_FL] & STRUCTURE and not u[O_FL] & CONSTRUCTING}, race))
+            return have[0]
+        for c, item, name in live:
+            if not any(si.buy_masked(item, h, self.invis_seen) is None and si.sold_near(name, race, a, b, now, done)
+                       for h, (a, b) in zip(heroes, near)):
+                avail[c] = False
+                self.buy_classes_masked += 1
+
     def tech_allowed(self, rows: np.ndarray, built: np.ndarray | None = None, own_hero: np.ndarray | None = None,
                      dead_rows: np.ndarray | None = None, done_types: list | None = None, hero_types: list | None = None,
                      dead_pairs: list | None = None) -> np.ndarray:
@@ -2675,6 +2736,8 @@ class View:
             if checks is None:  # an item, a shop, the goblin laboratory; fullvocab.Checks)
                 checks = enc.full_checks = _mod("fullvocab").Checks(enc.vocab)
             checks.mask(self, rows, avail, t)
+        if BUY_MASK:  # (--econ-masks bit 8192: no detours, no futile buys; the enemy that can turn invisible, every step)
+            self.buy_masks(rows, avail, t)
         if avail is not None and enc.expand_class is not None:  # (--macros: expand, while the natural is free and
             site = _mod("macros").site                            # its hall affordable; night elves' tree of life
             race = RACES[self.races[player]]                      # entangles its mine, play.BCAgent._entangle)

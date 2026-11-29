@@ -67,6 +67,23 @@ BUY_BIAS, USE_BIAS = 7.0, 7.0  # (an item's order, a new slot order: "no order"'
 # 3, which is 1/20 of no order: every hero starts with a town portal in its first slot, so that would spend it in seconds)
 PORTAL_NEAR = 1100.0  # (a town portal lands near one of the player's structures: AItp's area)
 PORTAL_STEPS = 11  # (its cast is 5 s: the policy's next order would cancel it)
+# --econ-masks bit 8192 (features.BUY_MASK; docs/proposals/items-analysis-2026-11-29.md, proposal 1): no detours, no futile
+# buys. A buy is a committed plain move to the shop (protocol.Buy, play.BCAgent.committed): the policy's merchant buys
+# walked a median 25 s (p25 18, p90 30) and 34% never delivered (252 of 734), and head to head the buyer's hero died
+# within 30 s after 16-24% of its purchases against 4.5% for a random 30 s. A hero buys an item only with a shop that sells
+# it within BUY_NEAR (its own finished race shop, or the goblin merchant); no dust of appearance until the player has seen
+# an enemy unit of INVIS_TYPES (56-58% of the policy's dust was bought in games with none); never the tome of
+# retraining (--macros 3 spends the skill points); no second town portal or dust while the hero holds one; with bit 1024
+# no town portal sold (the escape reads it). buy_masked; View.buy_masks masks the classes no hero could buy (acting and
+# the update alike), play.BCAgent the hero given the order (not sent: buys_masked)
+BUY_NEAR = 1000.0  # (the harness sells from 450, W3S_BUY_RANGE: a walk of at most ~550, ~2 s at a hero's 270-320 a second,
+# where the merchant's buys walked a median ~7,500. The town portals bought where the hero stood (median 0 s from the order
+# to the item) are kept; as selfplay.ITEM_NEAR's z-shop buys, within the escape's ESCAPE_HOME of 1,200 at home)
+# the enemy types that can turn invisible or make a unit so (the note's classes): the blademaster's wind walk, the shade,
+# the sorceress' invisibility, the crypt fiend burrowed, shadowmeld (archer, huntress, priestess of the moon) at night.
+# The invisibility potion anyone may buy is not seen in the rows; the AI's purchases are heals, clarity and portals
+INVIS_TYPES = ("Obla", "ushd", "hsor", "ucry", "earc", "esen", "Emoo")
+BUY_REASONS = ("tome", "dust", "held", "far")  # (buy_masked's, the episode row's buys_masked keys)
 
 
 def code(c: str) -> int:
@@ -78,6 +95,58 @@ _HEAL, _MANA = frozenset(map(code, HEALS)), frozenset(map(code, RESTORES))
 ITEM_NAMES = frozenset(ITEMS) | frozenset(USES)  # (the orders of the merchant's items as well)
 ITEM_CODES = frozenset(map(code, ITEM_NAMES))
 _PORTAL, _STAFF = code("stwp"), code("stel")
+_DUST, _TOME = code("dust"), code("tret")  # (--econ-masks bit 8192: buy_masked)
+ONE_HELD = frozenset((_PORTAL, _DUST))  # (one at a time: two town portals held at 2.7% of the policy's minute marks)
+INVIS_CODES = frozenset(map(code, INVIS_TYPES))
+INVIS_SORTED, MERCHANT_T = fx.codes(INVIS_CODES), code(MERCHANT)  # (View.buy_masks' look-ups)
+
+
+def buy_masked(item: int, hero, invis_seen: bool, in_reach: bool = True) -> str | None:
+    """--econ-masks bit 8192: why hero row `hero` (a step's row, or own_heroes' list) may not buy `item` (its type id)
+    -> one of BUY_REASONS, or None (it may). `invis_seen`: the player has seen an enemy unit of INVIS_TYPES (View.
+    invis_seen); `in_reach`: a shop that sells it within BUY_NEAR of the hero."""
+    if item == _TOME:
+        return "tome"
+    if item == _DUST and not invis_seen:
+        return "dust"
+    if item in ONE_HELD and len(hero) > fx.C_ITEM0 + 5 and any(int(x) == item for x in hero[fx.C_ITEM0:fx.C_ITEM0 + 6]):
+        return "held"
+    return None if in_reach else "far"
+
+
+def buy_classes(vocab: dict) -> list[tuple[int, int, str]]:
+    """--econ-masks bit 8192: the vocabulary's item buy orders (kind UNIT: this module's and the goblin merchant's items,
+    --full-vocab's race-shop extras; no tavern hero, no mercenary) -> [(order class, the item's type id, its code)]."""
+    from .neutral import MERCHANT_ITEMS
+    names = set(ITEM_NAMES) | set(MERCHANT_ITEMS)
+    if vocab.get("full_vocab"):
+        from .fullvocab import EXTRA_ITEMS
+        names |= {c for items in EXTRA_ITEMS.values() for c in items}
+    return [(c, int(o), fx.rawcode(int(o))) for c, (o, k) in enumerate(vocab["orders"], start=1)
+            if int(k) == UNIT and int(o) >= fx.TYPE_CODE and fx.rawcode(int(o)) in names]
+
+
+def sold_near(name: str, race: str, near_own: bool, near_merchant: bool, now: float, have) -> bool:
+    """--econ-masks bit 8192: whether a shop within BUY_NEAR of a hero sells item `name` now: its race's finished shop
+    (`near_own`; with what the item needs, `have`: a callable -> techtree.counts_as of the player's finished buildings,
+    asked only then) or the goblin merchant (`near_merchant`; in its stock by game second `now`). As pick_shop's choice."""
+    from .neutral import MERCHANT_ITEMS, stock_times
+    if near_merchant and name in MERCHANT_ITEMS and stock_times().get(name, 0.0) <= now:
+        return True
+    if not near_own:
+        return False
+    shop = RACE_SHOPS[race]
+    if name in STOCK[shop]:
+        need = ITEM_NEEDS.get(name)
+    else:
+        from .fullvocab import EXTRA_ITEMS, EXTRA_NEEDS
+        if name not in EXTRA_ITEMS.get(shop, ()):
+            return False
+        need = EXTRA_NEEDS.get(name)
+    if need is None:
+        return True
+    from . import techtree as tt
+    return tt.resolve(need, race) in have()
 
 
 def extended(vocab: dict) -> bool:
@@ -175,10 +244,11 @@ def sold(c: str, race: str, have: set, now: float, stock: dict) -> bool:
     return c in MERCHANT_ITEMS and stock.get(c, 0.0) <= now
 
 
-def pick_shop(sel: np.ndarray, item: int, i: int, k: int, n_own: int, race: str, now: float):
+def pick_shop(sel: np.ndarray, item: int, i: int, k: int, n_own: int, race: str, now: float, reach: float | None = None):
     """The row of the shop hero row `i` buys `item` at: the one pointed at (row `k`) if it can, else the nearest that
     can: the player's own finished shop of its race (with what the item needs), or the goblin merchant if it sells it
-    and has it in stock by `now` (no one else's: an enemy's tomb of relics is in `sel` too) -> a row, or None."""
+    and has it in stock by `now` (no one else's: an enemy's tomb of relics is in `sel` too) -> a row, or None. `reach`
+    (--econ-masks bit 8192, BUY_NEAR): only a shop within it of the hero."""
     from . import techtree as tt
     from .neutral import MERCHANT_ITEMS, stock_times
     c = fx.rawcode(item)
@@ -192,6 +262,8 @@ def pick_shop(sel: np.ndarray, item: int, i: int, k: int, n_own: int, race: str,
     if c in MERCHANT_ITEMS and stock_times().get(c, 0.0) <= now:
         rows.append(sel[sel[:, fx.C_TYPE] == code(MERCHANT)])
     can = np.concatenate(rows) if rows else sel[:0]
+    if reach is not None and len(can):
+        can = can[(can[:, fx.C_X] - sel[i, fx.C_X]) ** 2 + (can[:, fx.C_Y] - sel[i, fx.C_Y]) ** 2 <= reach * reach]
     if not len(can):
         return None
     if 0 <= k < len(sel) and (can[:, fx.C_ID] == sel[k, fx.C_ID]).any():

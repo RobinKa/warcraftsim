@@ -410,10 +410,12 @@ class Teacher:
                         heal = [k for k in heal if items[k] not in NON_COMBAT]
                 if heal and self._due(f"potion {hid}", t, "potion"):
                     out.append(ImmediateOrder(hid, USESLOT + heal[0]))
-            # a town portal from the goblin merchant
+            # a town portal from the goblin merchant (--econ-masks bit 8192: only within the buy mask's reach,
+            # shopitems.BUY_NEAR, as the mask allows it; from up to NEAR_MERCHANT it had taught the walk the mask stops)
             if (mer >= 0 and now >= 440.0 and PORTAL not in items and 0 in items and player.gold >= 500):
                 h, m = rows[i], rows[mer]
-                if np.hypot(h[fx.C_X] - m[fx.C_X], h[fx.C_Y] - m[fx.C_Y]) < NEAR_MERCHANT and self._due("town portal", t):
+                near = min(NEAR_MERCHANT, fx._mod("shopitems").BUY_NEAR) if fx.BUY_MASK else NEAR_MERCHANT
+                if np.hypot(h[fx.C_X] - m[fx.C_X], h[fx.C_Y] - m[fx.C_Y]) < near and self._due("town portal", t):
                     out.append(Buy(hid, int(m[fx.C_ID]), PORTAL))
         self.hall_due = False  # (--expand-lesson-reserve: set again below while the early hall is due)
         if (self.expand_at is not None and now >= self.expand_at) or self._main_low(rows, player, t):
