@@ -97,6 +97,7 @@ scripts/head_to_head.py burst-<n> [--vs <a policy>]                           # 
 ```
 
 * `burst_prep.py` makes a run directory of its own: the source run's `run.json` and `vocab.json`, one policy as its "current" checkpoint and the others as its evaluation checkpoints, `--eval-vs 0.4` and no target, hand-written player or people's games. The evaluation worker then plays it as it plays a run's: every policy on the same matchups, against the untaxed insane AI and head to head.
+* `burst_prep.py ... --probe-plans RACE:PLAN[:OPPONENT],...` makes a probe burst instead (`fullgame/probe.py`, the fortress probe of [the loss analysis](proposals/loss-analysis-2026-11-28.md)): every game one of the cells, the current policy's side the plan's race against undead played by the same policy (or `--probe-vs`'s), half of each cell's games with the plan as that side's target and half without (the control); no rated games. `scripts/ops.py probe burst-<n>` reads it.
 * `average_checkpoints.py` writes the mean of a stretch of a run's checkpoints' float weights, with the newest's tables and config. A run forked from it gets the nearest kept checkpoint's Adam state beside it (only the newest few are kept).
 * The order masks are set per process, so in a burst every policy plays with the masks if any does.
 

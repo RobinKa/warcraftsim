@@ -9,7 +9,8 @@ from warcraftsim import paths
 
 SRC = (paths.REPO_ROOT / "warcraftsim" / "fullgame" / "selfplay.py").read_text()
 # cfg keys other code writes: the evaluation worker's own (evalworker.py), a launch's copy (real_cfg), a remote actor's
-ELSEWHERE = {"eval_map_pool", "guide_capable", "gauntlet_file", "real_launch", "remote"}
+ELSEWHERE = {"eval_map_pool", "guide_capable", "gauntlet_file", "real_launch", "remote",
+             "probe_cells"}  # (a probe burst's cells: run.json's probe_plans, evalworker.run_config; tests/unit/test_probe.py)
 
 
 def _cfg_written() -> set[str]:

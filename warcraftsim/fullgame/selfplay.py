@@ -60,6 +60,7 @@ os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(Path.home() / ".cache" / "t
 from . import features as fx
 from . import modes as zmodes
 from . import late as late_game
+from . import probe as probe_mod
 from . import scenarios
 from . import strategy as strat
 from .collect import claim_slot
@@ -1679,16 +1680,24 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
         ai = _choose(rng, spec["launch"])  # {"kind": "agents"} or {"kind": "ai", "difficulty"[, "delay"]}
         versus = None  # (--eval-vs: an evaluation launch of the current policy against a listed checkpoint)
         eval_tax = 0.0  # (--eval-handicap: this evaluation matchup's tax on the policy's side)
+        # a probe burst (run.json's probe_plans, fullgame/probe.py: does a fixed plan beat our undead fortress?): every
+        # evaluation launch a cell's, the current policy's side the plan's race against undead (the burst's policy or
+        # --probe-vs, no target) or the AI, one of its two games with the plan as the side's target, one without
+        probe = (probe_mod.launch(cfg["probe_cells"], rng, side, (cfg.get("eval_ai") or ["insane"])[0])
+                 if evaluating and cfg.get("probe_cells") else None)
         # --heuristic-share / --eval-heuristic: the learner against the hand-written player (fullgame/heuristic.py),
         # its side in --heuristic-race; a training launch between agents, or an evaluation launch (eval_key "vs heuristic")
         heur = (not evaluating and ai["kind"] == "agents" and cfg.get("heuristic_share", 0.0) > 0
                 and rng.random() < cfg["heuristic_share"]) or (  # (no draw at 0: the runs' other draws as before)
-            evaluating and not mirrored and cfg.get("eval_heuristic", 0.0) > 0 and rng.random() < cfg["eval_heuristic"])
+            evaluating and not mirrored and probe is None and cfg.get("eval_heuristic", 0.0) > 0
+            and rng.random() < cfg["eval_heuristic"])
         if heur:
             ai = {"kind": "agents"}
             races[1 - side] = cfg.get("heuristic_race") or "orc"
             if map_pool:  # (its building spots read the map's own world positions)
                 cfg = home_cfg
+        elif probe is not None:
+            races, ai, eval_key = probe["races"], probe["ai"], "current"
         elif mirrored or (evaluating and cfg.get("eval_vs", 0.0) > 0 and cfg.get("eval_checkpoints")
                         and rng.random() < cfg["eval_vs"]):
             # each matchup both ways round (the current policy with either race; drawn alone, the races decided:
@@ -1775,6 +1784,7 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                         pass
                     opp = ({"name": f"script:ai-{ai['difficulty']}" + (" (real)" if real else ""), "kind": "ai"}
                            if ai["kind"] == "ai" else
+                           probe_mod.opponent(cfg) if probe is not None else  # (the probe's undead: the burst's policy)
                            {"name": f"heuristic:{races[1 - side]}", "kind": "heuristic",
                             **({"eval_tag": f"vs heuristic:{races[1 - side]}"} if evaluating else
                                {"strategy": heuristic_strategy(cfg, races[1 - side], rng)})} if heur
@@ -1787,7 +1797,7 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                            else dict(_choose(rng, spec["agents"])))
                     if not evaluating:  # (--exploiter-z life: its life strategies, the opponent side's targets)
                         with_life_z(spec, opp)
-                    if agents_only and not versus and not heur:  # races apart: the stronger one's income taxed (League.balance)
+                    if agents_only and not versus and not heur and probe is None:  # races apart: the stronger one's income taxed (League.balance)
                         taxed, share = balance_tax(spec, races)
                         if cfg.get("win_balance"):  # (the model's cap: the races' balance until it is fitted)
                             share = min(share, cfg.get("win_balance", 0.0))
@@ -1807,6 +1817,8 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                     opp["advise"] = not real and rng.random() < cfg.get("opd_share", 0.0)
                     if evaluating and not versus and not heur and eval_key != "current":
                         opp["eval_key"] = eval_key
+                    if probe is not None:  # (the cell's plan game or its control, in turn: probe.game)
+                        opp.update(probe_mod.game(probe, n, cfg))
                     if evaluating and eval_tax > 0 and ai["kind"] == "ai":  # (--eval-handicap: the policy gathers that
                         # much less; a game of its own name and key, so the untaxed yardstick's readers leave it out)
                         pct = int(round(100 * eval_tax))
@@ -2679,6 +2691,19 @@ def target(cfg: dict, view, st: dict, pool: dict, race: str, vocab: dict, modes:
     return st
 
 
+def probe_side_target(cfg: dict, opp: dict, bots: dict, races: list[str], side: int, vocab: dict):
+    """A probe burst's plan game (probe.py: opp["probe_target"], the cell's plan): (the run's strategies, the plan side's
+    modes: none, its target, set in its view by target()); None in the probe's control games and every other game. No
+    modes: the cell's plan is one fixed target, the same in all its games (a training or current+z target draws them)."""
+    st = opp.get("probe_target")
+    if not st or side not in bots:
+        return None
+    pool = strategy_pool(cfg)
+    if pool is None:  # (evalworker.main refuses a probe without one: the target's inputs are the pool's item slots)
+        raise ValueError("a probe's plan game needs the run's strategies (z_pool)")
+    return pool, {}, target(cfg, bots[side].view, st, pool, races[side], vocab, None)
+
+
 def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: dict, infer: Inference,
              out_q, wid: int, record: bool = False, train: bool = True, grpo: dict | None = None) -> dict:
     """One game from its first observation; `record`: also a trace for the video's panel
@@ -2776,6 +2801,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             s, pool = int(s), strategy_pool(cfg)
             zm[s] = draw_modes(races[s])
             zs[s] = target(cfg, bots[s].view, strat.scaled(st, cfg.get("z_time_scale", 1.0)), pool, races[s], vocab, zm[s])
+    got = probe_side_target(cfg, opp, bots, races, side, vocab)  # (a probe burst's plan game: probe.py)
+    if got is not None:
+        pool, zm[side], zs[side] = got
     if replay is not None:  # (the source's targets)
         zs = {s: target(cfg, bots[s].view, st, pool, races[s], vocab, replay.get("zm", {}).get(s))
               for s, st in replay["zs"].items()}
@@ -3345,6 +3373,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             "z_missed": sorted(c for c, t0 in zs[side]["t"].items() if t0 <= min(obs.game_time, strat.horizon(zs[side])) and made[side].get(c, 1e9) > min(obs.game_time, strat.horizon(zs[side]))),
             "z_extra": sorted(c for c, t0 in made[side].items() if t0 <= min(obs.game_time, strat.horizon(zs[side])) and zs[side]["t"].get(c, 1e9) > min(obs.game_time, strat.horizon(zs[side])) and c in strat.scored(pool, races[side], zs[side]) and c not in (zs[side].get("held") or ()))} if side in zs else {}),
         **({"branch": round(replay["t"] * cfg["step_seconds"]), "branch_same": same} if replay is not None else {}),
+        # (a probe burst, probe.py: the game's cell, its plan, "" in the cell's control games, and the opponent policy;
+        # the read-out, probe.summary, finds the towers and siege in "prod"/"opp_prod")
+        **({k: opp.get(k, "") for k in ("probe_cell", "probe_plan", "probe_vs")} if opp.get("probe_cell") else {}),
         "slot_difficulty": g.setup.slots[side].difficulty,  # (its income: insane's doubles it; agent_difficulty)
         # (the exploiter's version that played: a game begun before its restart is not the new one's, League.recorded)
         **({"exploiter_version": xv} if opp.get("kind") == "exploiter" and (xv := exploiter_version(keys.get(1 - side)))
