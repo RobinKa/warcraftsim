@@ -335,3 +335,53 @@ def test_adams_state_follows_the_camps(camps, game_tables, tmp_path):
     before = opt.state[old.glob[0].weight]["exp_avg"]
     assert st.shape == net.glob[0].weight.shape and not st[:, x:x + fx.CAMP_F].any()
     assert torch.equal(torch.cat([st[:, :x], st[:, x + fx.CAMP_F:]], 1), before)
+
+
+# Echo Isles' camps' centres (fgself-276's late states, all 70 creeps): each side's own G, T, K, M7, the 71.5 camp, the far
+# corner (~147) and the inner southern one (~53); the middle's north camp and the goblin merchant's guard
+ECHO = ((-5184.0, 2944.0), (4672.0, 2944.0))
+ECHO_CAMPS = {"left": [(-5620, 679), (-3333, 4453), (-6324, -769), (-3472, -847), (-4661, -2917), (-6454, -3565),
+                       (-3130, -3666)],
+              "right": [(5198, 813), (2878, 4444), (5832, -778), (2824, -725), (4139, -2977), (6013, -4621), (2820, -3792)],
+              "middle": [(-251, 2977), (-240, -3144)]}
+
+
+def test_a_slot_holds_the_same_camp_for_both_sides(camps):
+    """Echo Isles' creeps are not placed mirrored: by distance from each side's own start its far-corner camp and its
+    inner southern one came the other way round (left 6,632 / 6,922, right 7,683 / 6,985), so the left side's slot 6
+    held its corner and the right side's its inner camp (one network plays both). Now each slot holds the same camp of
+    each side's own (herorules.slot_order: the right side's the left side's mirror partners), the middle's their own."""
+    old = fx.STARTS, fx.BIN_RANGE
+    fx.set_geometry(ECHO, 2.75)
+    try:
+        units, i = [], 400
+        for xs in ECHO_CAMPS.values():
+            for x, y in xs:
+                units.append(_u(i, 12, "nkob", x, y, 0, hp=240))
+                i += 1
+        rows = np.stack(units)
+        out = {}
+        for side, sign in (("left", 1.0), ("right", -1.0)):
+            mem = hr.CreepMemory()
+            mem.update(rows, 0, 0)
+            slots = hr.CampSlots(mem, sign)
+            assert slots.n == 16
+            out[side] = [(round(float(x)), round(float(y))) for x, y in zip(slots.cx, slots.cy)]
+        left, right = out["left"], out["right"]
+        lx, ly = fx.own_start(1.0)
+        d = [np.hypot(x - lx, y - ly) for x, y in left]
+        assert d == sorted(d)  # (the left side's order as before: by distance from its start)
+        mirror = {tuple(a): tuple(b) for a, b in zip(ECHO_CAMPS["left"], ECHO_CAMPS["right"])}
+        back = {b: a for a, b in mirror.items()}
+        middle = set(map(tuple, ECHO_CAMPS["middle"]))
+        for s in range(16):  # (slot s: the left side's camp and its mirror partner, the middle camps their own)
+            a, b = left[s], right[s]
+            assert (mirror.get(a) == b) or (back.get(a) == b) or (a in middle and a == b), (s, a, b)
+            assert (a in mirror) == (b in back)  # (each side's own camps first: the left's own, the right's own)
+        corner, inner = (-6454, -3565), (-3130, -3666)
+        assert left.index(corner) == right.index((6013, -4621)) and left.index(inner) == right.index((2820, -3792))
+        rx, ry = fx.own_start(-1.0)  # (by distance alone the right side had them the other way round)
+        assert np.hypot(6013 - rx, -4621 - ry) > np.hypot(2820 - rx, -3792 - ry)
+        assert np.hypot(corner[0] - lx, corner[1] - ly) < np.hypot(inner[0] - lx, inner[1] - ly)
+    finally:
+        fx.set_geometry(*old)

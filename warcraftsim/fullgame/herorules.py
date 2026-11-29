@@ -295,14 +295,40 @@ def camp_blocked(memory: CreepMemory, rows: np.ndarray, player: int, hero: np.nd
 DEATH = 1  # (protocol.EventKind.DEATH: a the dying unit, b its killer)
 
 
+def slot_order(cx: np.ndarray, cy: np.ndarray, sign: float) -> np.ndarray:
+    """--inputs-camps: the camps (centres cx, cy) in their slots' order for the side `sign` -> camp indices, at most
+    features.CAMP_SLOTS. The left side's (sign 1): by distance from its start, then x, then y. The right side's: the
+    mirror partner of each of the left side's camps in that order, so a slot holds the same camp of each side's own: each
+    camp's place in the left side's frame paired with the nearest place in the right side's (features._frame_xy1, the
+    closest pairs first, one partner each; the merchant's guard and the middle camps their own). Echo Isles' creeps are
+    not placed mirrored: by distance from its own start each side had its far-corner camp (strength ~147) and its inner
+    southern one (~53) the other way round (left 6,632 / 6,922, right 7,683 / 6,985), so slots 6 and 7 held different
+    camps for the two sides of one network (fgself-276's late states, all 70 creeps)."""
+    lx, ly = fx.own_start(1.0)
+    left = np.lexsort((cy, cx, np.hypot(cx - lx, cy - ly)))
+    n = len(cx)
+    if sign > 0 or n < 2:
+        return left[:fx.CAMP_SLOTS]
+    a = np.asarray([fx._frame_xy1(float(x), float(y), 1.0) for x, y in zip(cx, cy)], np.float64)
+    b = np.asarray([fx._frame_xy1(float(x), float(y), -1.0) for x, y in zip(cx, cy)], np.float64)
+    d = ((a[:, None, :] - b[None, :, :]) ** 2).sum(2)  # (left camp i's place against right camp j's, each side's frame)
+    partner, taken = np.full(n, -1), np.zeros(n, bool)
+    for flat in np.argsort(d, axis=None, kind="stable").tolist():
+        i, j = divmod(flat, n)
+        if partner[i] < 0 and not taken[j]:
+            partner[i], taken[j] = j, True
+    return partner[left][:fx.CAMP_SLOTS]
+
+
 class CampSlots:
     """--inputs-camps (features.CAMPS' comment): the map's camps in fixed slots for one player, from a CreepMemory's first
-    look: each camp of its creeps (teacher._camps, as CreepMemory.camps) one slot, the slots by their centres' distance
-    from the player's start (`sign`: its side; then x, then y), the nearest features.CAMP_SLOTS. values(): the step's
-    numbers, the camps as the memory last saw them (made again after each of its looks) against the player's living
-    heroes as they stand (every step). deaths(): the game's death events of the slots' creeps, for the episode row
-    alone: cleared_at, the game seconds at which the memory found a camp cleared that the player's units had killed more
-    of than anyone else (a late start's camps its captured game had killed are no one's)."""
+    look: each camp of its creeps (teacher._camps, as CreepMemory.camps) one slot, the slots in slot_order's order (`sign`:
+    its side; the left side's by distance from its start, the right side's the mirror partners of those), at most
+    features.CAMP_SLOTS. values(): the step's numbers, the camps as the memory last saw them (made again after each of
+    its looks) against the player's living heroes as they stand (every step). deaths(): the game's death events of the
+    slots' creeps, for the episode row alone: cleared_at, the game seconds at which the memory found a camp cleared that
+    the player's units had killed more of than anyone else (a late start's camps its captured game had killed are no
+    one's)."""
     __slots__ = ("n", "slot_of", "cx", "cy", "frame", "power0", "power", "cleared", "seen_at", "key", "kills",
                  "cleared_at", "credited", "vec")
 
@@ -321,8 +347,7 @@ class CampSlots:
             size = np.maximum(np.bincount(label, minlength=k), 1)
             cx, cy = np.bincount(label, v[:, 0], k) / size, np.bincount(label, v[:, 1], k) / size
             power0 = np.bincount(label, np.maximum(v[:, 3], 0), k) * np.bincount(label, v[:, 4], k) / 1000.0
-            ox, oy = fx.own_start(sign)
-            order = np.lexsort((cy, cx, np.hypot(cx - ox, cy - oy)))[:fx.CAMP_SLOTS]
+            order = slot_order(cx, cy, sign)
         slot = np.full(len(cx), -1)
         slot[order] = np.arange(len(order))
         self.slot_of = {i: int(slot[c]) for i, c in zip(ids, label.tolist()) if slot[c] >= 0}
