@@ -294,7 +294,8 @@ From [the weakness analysis](weakness-analysis-2026-11-28.md), one change a run 
 | `fgself-276` (275 failed at its start) | from 274's EMA: [the items analysis](items-analysis-2026-11-29.md)' buy masks (bit 8192) and the buy-walk fix, [the creeping analysis](creeping-analysis-2026-11-29.md)' camp test on moves and buys (bit 16384) and the camps as inputs (`--inputs-camps 1`) | not kept: 1,877 ±20 (-58 against 269's EMA, h2h 0.43); the new rules cost nothing against the AI (by rule set), the 274 line's training did; merchant buys 0, hero deaths to creeps halved |
 | soup-269line | the mean of 269's EMA and 271/272/273's 27M EMAs | not better: 1,916 ±20, h2h 0.396 against 269's EMA |
 | fortress probe | 269's EMA with fixed siege/tier-2 plans against its own undead | no cell +2 SE: siege +0.05..0.10 (1.4-1.5 SE), ~1 siege unit a game; the plan table not built |
-| `fgself-277` (running) | from 269's EMA: early creep starts (people's minute 3-5 states, ~12% of training games), `--econ-masks 32767` | burst-277 at 27M |
+| `fgself-277` | from 269's EMA: early creep starts (people's minute 3-5 states, 6.3% of training games), `--econ-masks 32767` | level, not kept: 1,921 ±20, h2h 0.505; creeping unchanged |
+| `fgself-278` (running) | 269's EMA grown to 14 layers (depth: the one lever that lifted the line), `--econ-masks 32767` | burst-278 at 27M; watch GPU memory and SPS |
 
 **A burst's masks apply to both sides** (loss analysis 2): a rule's own effect does not show head to head, only against the AI, by the same policy with and without it. The rating table pools a checkpoint's games across bursts with different masks.
 
