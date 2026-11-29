@@ -436,8 +436,10 @@ SUM_NAMES = ("enemy towers known / 10", "enemy towers' hit points (as last seen)
 # minute 6 against people's 2.6. The camps are herorules.CreepMemory's (the map's creeps at the first look, a player
 # knows the map, then as it sees them; bug finder 14's fixes), run for these inputs whether or not --econ-masks bit 2048
 # is on: each camp of the first look's creeps (teacher._camps' single link) one slot, the slots in the order of their
-# distance from the player's own start (the map is mirrored: its own camps first, the same order for both sides), the
-# nearest CAMP_SLOTS (Echo Isles has 16; a map with fewer leaves zeros). Each slot (herorules.CampSlots):
+# distance from the player's own start (its own camps first), the right side's the mirror partners of the left side's in
+# that order (herorules.slot_order: Echo Isles' creeps are not placed mirrored, and by distance alone two camps changed
+# places between the sides), the nearest CAMP_SLOTS (Echo Isles has 16; a map with fewer leaves zeros). Each slot
+# (herorules.CampSlots):
 #   its place in the player's frame (the entities' x and y: _frame_xy1)
 #   its strength as last seen over its strength at the first look (teacher._power: hit points x damage a second; 1
 #     intact, 0 cleared) and sqrt(its strength as last seen / CAMP_POWER) (Lanchester's strength grows with the square

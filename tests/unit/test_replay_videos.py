@@ -549,9 +549,35 @@ def test_production_tracks_what_is_under_way():
     assert prod.making_now() == {"0": {"train": {"hpea": 1, "hfoo": 2}, "research": ["Rhme"], "build": {"hhou": 1}},
                                  "1": {"train": {"opeo": 1}}}
     step([ev(6, 11, 99, code("hfoo")), ev(7, 10, code("hpea")), ev(9, 12, code("Rhme"), 1), ev(3, 13, code("hhou")),
-          ev(11, 10, code("hkee")), ev(1, 20, 0)], 20.0)
+          ev(11, 10, code("htow")), ev(1, 20, 0)], 20.0)  # (an upgrade's start names the type it upgrades from)
     assert prod.making_now() == {"0": {"train": {"hfoo": 1}, "upgrade": ["hkee"]}}
     step([ev(12, 10, code("hkee")), ev(6, 11, 98, code("hfoo"))], 30.0)
+    assert prod.making_now() == {}
+
+
+def test_making_now_names_the_upgrade_new_type():
+    """An upgrade's start event names the type it upgrades from (w3sim.j W3S_OnUpgradeStart: GetUnitTypeId at the start;
+    fgself-276's traces: "unpl" for the 280 steps a necropolis took to become halls of the dead, "hkee" while a keep
+    became a castle, "uzig" while ziggurats became towers). A hall's upgrade is its next tier ("to ..."); a tower's new
+    type is not known before it is done: "upgrading" its old type. The end or a cancel clears either."""
+    from types import SimpleNamespace as NS
+    from warcraftsim.fullgame.overlay import FullGameOverlay  # noqa: F401 (the panel reads the keys below)
+    from warcraftsim.fullgame.trace import Production
+    code = lambda c: int.from_bytes(c.encode(), "big")  # noqa: E731
+    player = NS(gold=0, lumber=0, food_used=5, food_cap=12, gold_gathered=0, lumber_gathered=0, start_x=0.0, start_y=0.0)
+    units = [NS(id=10, type_id=code("unpl"), owner=0, x=0.0, y=0.0), NS(id=11, type_id=code("uzig"), owner=0, x=50.0, y=0.0),
+             NS(id=12, type_id=code("hwtw"), owner=1, x=900.0, y=0.0), NS(id=13, type_id=code("hkee"), owner=1, x=950.0, y=0.0)]
+    ev = lambda k, a, b=0, c=0: NS(kind=k, a=a, b=b, c=c)  # noqa: E731
+    obs = NS(players={0: player, 1: player}, units=units, events=[], game_time=1.0)
+    prod = Production()
+    prod.step(obs)
+    step = lambda events, t: prod.step(NS(**{**vars(obs), "events": events, "game_time": t}))  # noqa: E731
+    step([ev(11, 10, code("unpl")), ev(11, 11, code("uzig")), ev(11, 12, code("hwtw")), ev(11, 13, code("hkee"))], 10.0)
+    assert prod.making_now() == {"0": {"upgrade": ["unp1"], "upgrading": ["uzig"]},
+                                 "1": {"upgrading": ["hwtw"], "upgrade": ["hcas"]}}
+    step([ev(12, 11, code("uzg2")), ev(13, 12, code("hwtw")), ev(12, 10, code("unp1"))], 20.0)  # (done, cancelled, done)
+    assert prod.making_now() == {"1": {"upgrade": ["hcas"]}}
+    step([ev(12, 13, code("hcas"))], 30.0)
     assert prod.making_now() == {}
 
 
@@ -562,7 +588,8 @@ def test_panel_draws_making_now_and_no_reward_chart():
     step = {"t": 0, "game_time": 600.0, "material": {"0": 3000, "1": 2800}, "res": {"0": [100, 50, 30, 40]},
             "orders": {}, "value": {"0": 0.2}, "entropy": {}, "reward": {"0": 0.01},
             "heroes": {"0": [], "1": []},
-            "making": {"0": {"train": {"hpea": 2}, "upgrade": ["hkee"], "build": {"hhou": 1}}, "1": {"research": ["Robs"]}}}
+            "making": {"0": {"train": {"hpea": 2}, "upgrade": ["hkee"], "build": {"hhou": 1}},
+                       "1": {"research": ["Robs"], "upgrading": ["owtw"]}}}
     sides = [{"player": 0, "name": "a (human)", "kind": "agent"}, {"player": 1, "name": "b (orc)", "kind": "ai"}]
     ov = FullGameOverlay({"steps": [step] * 3, "gamma": 0.99, "sides": sides, "outcome": {"0": 1.0, "1": -1.0},
                           "shaping": {}, "title": "t"})

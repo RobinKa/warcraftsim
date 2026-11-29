@@ -102,6 +102,9 @@ RESTORE, RENEW = 852202, 852161  # (undead acolytes' and night elf wisps' repair
 ONE_OF = {int.from_bytes(c.encode(), "big") for c in ("halt", "oalt", "uaod", "eate", "hbla", "ofor", "ugrv", "edob",
                                                       "hvlt", "ovln", "utom", "eden", "otto", "usap", "obea")}
 ATTACK = 851983
+# (a patrol on a point: an attack-move there and back, its units fighting what they meet on the way; --econ-masks bit
+# 2048's camp test takes it as an attack, BCAgent._into_camp)
+PATROL = 851990
 EXPAND, CREEP, MIX, PICKUP = 990001, 990002, 990003, 990004  # (macros.EXPAND, .CREEP, .MIX, .PICKUP)
 HAUNT = int.from_bytes(b"ugol", "big")
 WISP = int.from_bytes(b"ewsp", "big")
@@ -515,7 +518,7 @@ class BCAgent:
                     continue
                 gold_added[at] = gold_added.get(at, 0) + 1
             masked = (self._into_camp(sel, i, oid, kind, int(tgt[i]), int(bx[i]), int(by[i]), st, camps)
-                      if camps is not None and (oid in (ATTACK, fx.SMART) or fx.CAMP_MOVES)
+                      if camps is not None and (oid in (ATTACK, fx.SMART, PATROL) or fx.CAMP_MOVES)
                       and int(sel[i, fx.C_FLAGS]) & fx.HERO else "")
             if masked:  # (--econ-masks bit 2048: into a creep camp too strong for the hero's group; not sent, what it did.
                 name = CAMP_MASKED[masked]  # bit 16384: its moves and buys there too, counted apart)
@@ -1088,22 +1091,24 @@ class BCAgent:
                 del landing[hid]
 
     def _into_camp(self, sel: np.ndarray, i: int, oid: int, kind: int, k: int, bx: int, by: int, st: dict, camps) -> str:
-        """--econ-masks bit 2048: whether hero row i's attack (an attack-move on a point; an attack on a unit, or a
-        right-click on another player's or a creep's; at a remembered enemy: an attack-move to where it was seen) goes
-        into a creep camp too strong for its group (herorules.camp_blocked) -> "attack", or "" (not blocked, or not an
-        attack). Without bit 16384 a right-click on a point is a move, on one's own or a neutral unit no attack: not
-        looked at. With bit 16384 (features.CAMP_MOVES) the same test on its moves -> "move": a move or a right-click
-        on a point, a move on a unit, a right-click on one's own or a neutral unit or at a remembered enemy (sent as a
-        right-click where it was seen), each at its point or its target's place; and on its buy of a ware -> "buy", at
-        the shop it would walk to (the one the buy path below picks: shopitems.pick_shop with --shop-items, else the
-        one pointed at if it sells it, else the nearest that does): the goblin merchant stands ~190 from its guard's
-        centre."""
+        """--econ-masks bit 2048: whether hero row i's attack (an attack-move or a patrol on a point; an attack on a
+        unit, or a right-click on another player's or a creep's; at a remembered enemy: an attack-move to where it was
+        seen) goes into a creep camp too strong for its group (herorules.camp_blocked) -> "attack", or "" (not blocked,
+        or not an attack). A patrol fights what it meets as an attack-move does: the test had let it through, 40 of the
+        heroes' 1,746 patrols in 65 recorded games of fgself-276, burst-276 and burst-probe went to within 600 of a
+        camp's centre (6 in a game's first 10 minutes; 361 attack-moves the test let through went there). Without bit
+        16384 a right-click on a point is a move, on one's own or a neutral unit no attack: not looked at. With bit
+        16384 (features.CAMP_MOVES) the same test on its moves -> "move": a move or a right-click on a point, a move on
+        a unit, a right-click on one's own or a neutral unit or at a remembered enemy (sent as a right-click where it
+        was seen), each at its point or its target's place; and on its buy of a ware -> "buy", at the shop it would walk
+        to (the one the buy path below picks: shopitems.pick_shop with --shop-items, else the one pointed at if it sells
+        it, else the nearest that does): the goblin merchant stands ~190 from its guard's centre."""
         rows = getattr(self, "rows", None)
         if rows is None:
             return ""
         what = "attack"
         if kind == fx.POINT:
-            if oid != ATTACK:
+            if oid not in (ATTACK, PATROL):
                 if not (fx.CAMP_MOVES and oid in (fx.MOVE, fx.SMART)):
                     return ""
                 what = "move"

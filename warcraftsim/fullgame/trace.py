@@ -545,20 +545,34 @@ class Production:
 
     _STARTS = {5: "train", 8: "research", 11: "upgrade"}
     _ENDS = {6: "train", 7: "train", 9: "research", 10: "research", 12: "upgrade", 13: "upgrade"}
+    # (an upgrade's start names the type it upgrades from, w3sim.j W3S_OnUpgradeStart's GetUnitTypeId: each of
+    # fgself-276's 8 traces had shown a tier or a tower by its old type, "to Necropolis" for the 280 steps a necropolis
+    # took to become halls of the dead. A hall's next tier is known; a ziggurat's or a scout tower's is one of two or
+    # three and no event or row tells which before it is done (no tier, tower or trained unit's type is among the 155
+    # current orders of fgself-276's vocabulary: a building at work shows none), so those show as "upgrading" their old
+    # type)
+    _NEXT_TIER = {int.from_bytes(a.encode(), "big"): int.from_bytes(b.encode(), "big") for a, b in (
+        ("htow", "hkee"), ("hkee", "hcas"), ("ogre", "ostr"), ("ostr", "ofrt"), ("unpl", "unp1"), ("unp1", "unp2"),
+        ("etol", "etoa"), ("etoa", "etoe"))}
 
     def _under_way(self, events) -> None:
         """The step's production and construction events -> self.now and self.frames (making_now)."""
         for e in events:
             k = int(e.kind)
             if k in self._STARTS:
-                self.now.setdefault(e.a, []).append((self._STARTS[k], int(e.b)))
+                what, code = self._STARTS[k], int(e.b)
+                if k == 11:  # (a hall: its next tier; another upgrade: the type it upgrades from, "upgrading")
+                    new = self._NEXT_TIER.get(code)
+                    what, code = ("upgrade", new) if new is not None else ("upgrading", code)
+                self.now.setdefault(e.a, []).append((what, code))
             elif k in self._ENDS:
                 got = self.now.get(e.a)
                 if got:
                     what = self._ENDS[k]
+                    kinds = ("upgrade", "upgrading") if what == "upgrade" else (what,)
                     code = int(e.c) if k == 6 else int(e.b)  # (a unit trained: c its type; the others: b)
-                    i = next((j for j, (w, c) in enumerate(got) if w == what and (c == code or k in (12, 13))),
-                             next((j for j, (w, _) in enumerate(got) if w == what), None))
+                    i = next((j for j, (w, c) in enumerate(got) if w in kinds and (c == code or k in (12, 13))),
+                             next((j for j, (w, _) in enumerate(got) if w in kinds), None))
                     if i is not None:
                         del got[i]
                     if not got:
@@ -573,7 +587,8 @@ class Production:
 
     def making_now(self) -> dict[str, dict]:
         """What each player has under way (the videos' panel): {"train": {type: n}, "research": [techs], "upgrade":
-        [the tiers' new types], "build": {frame type: n}}, rawcodes; players without any left out."""
+        [the tiers' new types], "upgrading": [the old types of upgrades whose new one is not known: towers], "build":
+        {frame type: n}}, rawcodes; players without any left out."""
         rawcode = (_FX or _features()).rawcode
         out: dict[str, dict] = {}
         for b, items in self.now.items():
