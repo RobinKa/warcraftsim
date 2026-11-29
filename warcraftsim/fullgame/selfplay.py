@@ -1846,6 +1846,10 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                         obs = g.restart(relaunch=due)
         except Exception as e:  # noqa: BLE001 (a new launch)
             print(f"actor {wid}/{k}: {type(e).__name__}: {e}", flush=True)
+            if not getattr(actor_main, "_traced", False):  # (the first one's traceback: a new flag's bug in the games
+                actor_main._traced = True                  # had shown only its message, fgself-275)
+                import traceback
+                traceback.print_exc()
             time.sleep(2)
 
 
