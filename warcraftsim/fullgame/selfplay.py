@@ -3038,7 +3038,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         if record:
             chose = {s: Counter(fx.order_label(*bots[s].orders[int(c)], names) for c in r["order"] if c)
                      for s, r in zip(live, results) if r is not None}
-            trace.append(trace_step(t, obs, mat, chose, upgrades=research_seen,
+            trace.append(trace_step(t, obs, mat, chose, upgrades=research_seen, making=prod.making_now(),
                                     value={s: r["value"] for s, r in zip(live, results) if r},
                                     entropy={s: r["entropy"] for s, r in zip(live, results) if r}))
         for s, tc in teachers.items():  # (--teach: never carried out, the side's step just recorded labelled; every

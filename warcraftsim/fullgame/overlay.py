@@ -182,13 +182,8 @@ class FullGameOverlay:
                         ("win estimate · dashed: what followed" if shaped
                          else "value V(s) · dashed: discounted return that followed"), vt)
             y += 86
-            if np.isfinite(self.reward[:, 0]).any():
-                # (a symmetric log scale: the steps' rewards are ~0.001-0.02, the end's ~1, which made the rest flat;
-                # the TD error's line, on it, covered the bars)
-                sl = lambda x: np.sign(x) * np.log10(1 + np.abs(x) / 1e-3)  # noqa: E731
-                self._chart(d, (x0, y, x1, y + 48), [(sl(np.nan_to_num(self.reward[:, 0])), None, "bars")],
-                            t, "A's reward per step (symlog)", f"{self.reward[t, 0]:+.3f}")
-                y += 56
+            # (the per-step reward chart is gone, the user 2026-11-29: too noisy to read; the step's reward and the
+            # return so far stay on the line above)
         if len(self.steps):
             mat = [(self.material[:, i], SIDE_COLORS[i], False) for i in range(len(self.sides))]
             self._chart(d, (x0, y, x1, y + 64), mat, t, "material: units and buildings (cost × hp left)",
@@ -215,6 +210,28 @@ class FullGameOverlay:
             d.text((x0, y), "no tax (both sides gather in full)", font=self.f_small, fill=DIM)
             y += 15
         y += 6
+        # what each side has under way: training (workers, army, heroes), research, a tier, frames (trace.Production.
+        # making_now; traces before 2026-11-29 have none)
+        mk = row.get("making")
+        if mk is not None:
+            d.text((x0, y), "making now: training · research · tier · building", font=self.f_small, fill=DIM)
+            y += 15
+            for i, s in enumerate(self.sides):
+                m = mk.get(str(s["player"])) or {}
+                parts = []
+                if m.get("train"):
+                    parts.append(", ".join(f"{_name(c)} ×{n}" if n > 1 else _name(c)
+                                           for c, n in sorted(m["train"].items(), key=lambda kv: -kv[1])))
+                if m.get("research"):
+                    parts.append("research " + ", ".join(_name(c) for c in m["research"]))
+                if m.get("upgrade"):
+                    parts.append("to " + ", ".join(_name(c) for c in m["upgrade"]))
+                if m.get("build"):
+                    parts.append("building " + ", ".join(f"{_name(c)} ×{n}" if n > 1 else _name(c)
+                                                         for c, n in sorted(m["build"].items(), key=lambda kv: -kv[1])))
+                y = self._wrapped(d, f"{'AB'[i]}: {' · '.join(parts) or 'nothing'}", x0, x1, y, SIDE_COLORS[i],
+                                  H - 52) + 2
+            y += 4
         # the heroes: level, the abilities learned (a dead one dimmed)
         hs = row.get("heroes")
         if hs is not None:

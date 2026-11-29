@@ -39,7 +39,8 @@ def heroes(obs: Observation) -> dict[str, list]:
     return out
 
 
-def trace_step(t: int, obs: Observation, material: dict, orders: dict, upgrades: dict | None = None, **policy) -> dict:
+def trace_step(t: int, obs: Observation, material: dict, orders: dict, upgrades: dict | None = None,
+               making: dict | None = None, **policy) -> dict:
     """One step's row: `material` {player: value}, `orders` {player: Counter of order labels}, `upgrades` {player: {research
     code: level}} so far (the video's panel), `policy`: value / reward / entropy, each {player: float} (the players a
     policy controls)."""
@@ -48,6 +49,8 @@ def trace_step(t: int, obs: Observation, material: dict, orders: dict, upgrades:
            "res": res, "orders": {str(p): dict(c) for p, c in orders.items()}, "heroes": heroes(obs)}
     if upgrades is not None:
         row["upgrades"] = {str(p): dict(v) for p, v in upgrades.items()}
+    if making is not None:  # (Production.making_now: what each side has under way, the video's panel)
+        row["making"] = making
     for k, v in policy.items():
         row[k] = {str(p): round(float(x), 4) for p, x in v.items()}
     return row
@@ -443,6 +446,10 @@ class Production:
         self.expansions: dict[int, list[float]] = {0: [], 1: []}  # each expansion's game second
         self.halls_home = {0: 0, 1: 0}  # more halls that are no expansion (at home, or at no mine)
         self.creeps = {0: 0, 1: 0}  # neutral units killed (creeping)
+        # what is under way now (the videos' "making now", making_now): a building -> [(kind, type or tech)] from the
+        # events' starts to their ends (train 5-7, research 8-10, a tier 11-13), a frame -> its type (2-4)
+        self.now: dict[int, list[tuple[str, int]]] = {}
+        self.frames: dict[int, int] = {}
         # each unit's owner as last seen (kept after it is gone: a dead unit is mostly removed from the step that
         # reports its death, and the step's own table had missed ~half of the deaths, kills and creeps; audit 8)
         self.owners: dict[int, int] = {}
@@ -509,6 +516,7 @@ class Production:
                          else ((u.id, u.owner) for u in obs.units))
             if self._scan is not None:  # (its mirror is no longer the dict's: it hands every pair again)
                 self._scan.clear()
+        self._under_way(obs.events)
         for e in events:
             k = int(e.kind)
             if k == 6:  # a unit trained: a=building, b=the unit, c=its type
@@ -534,6 +542,57 @@ class Production:
                         self.kills[killer] += 1
                 elif dead is not None and killer in (0, 1):  # (a neutral unit: a creep)
                     self.creeps[killer] += 1
+
+    _STARTS = {5: "train", 8: "research", 11: "upgrade"}
+    _ENDS = {6: "train", 7: "train", 9: "research", 10: "research", 12: "upgrade", 13: "upgrade"}
+
+    def _under_way(self, events) -> None:
+        """The step's production and construction events -> self.now and self.frames (making_now)."""
+        for e in events:
+            k = int(e.kind)
+            if k in self._STARTS:
+                self.now.setdefault(e.a, []).append((self._STARTS[k], int(e.b)))
+            elif k in self._ENDS:
+                got = self.now.get(e.a)
+                if got:
+                    what = self._ENDS[k]
+                    code = int(e.c) if k == 6 else int(e.b)  # (a unit trained: c its type; the others: b)
+                    i = next((j for j, (w, c) in enumerate(got) if w == what and (c == code or k in (12, 13))),
+                             next((j for j, (w, _) in enumerate(got) if w == what), None))
+                    if i is not None:
+                        del got[i]
+                    if not got:
+                        del self.now[e.a]
+            elif k == 2:  # a frame placed: a=structure, b=type
+                self.frames[e.a] = int(e.b)
+            elif k in (3, 4):
+                self.frames.pop(e.a, None)
+            elif k == 1:  # (a building or frame destroyed: what it made with it)
+                self.now.pop(e.a, None)
+                self.frames.pop(e.a, None)
+
+    def making_now(self) -> dict[str, dict]:
+        """What each player has under way (the videos' panel): {"train": {type: n}, "research": [techs], "upgrade":
+        [the tiers' new types], "build": {frame type: n}}, rawcodes; players without any left out."""
+        rawcode = (_FX or _features()).rawcode
+        out: dict[str, dict] = {}
+        for b, items in self.now.items():
+            p = self.owners.get(b)
+            if p not in (0, 1):
+                continue
+            m = out.setdefault(str(p), {})
+            for what, code in items:
+                if what == "train":
+                    t = m.setdefault("train", {})
+                    t[rawcode(code)] = t.get(rawcode(code), 0) + 1
+                else:
+                    m.setdefault(what, []).append(rawcode(code))
+        for f, code in self.frames.items():
+            p = self.owners.get(f)
+            if p in (0, 1):
+                b = out.setdefault(str(p), {}).setdefault("build", {})
+                b[rawcode(code)] = b.get(rawcode(code), 0) + 1
+        return out
 
     def _hall(self, p: int, unit: int, obs) -> None:
         """A hall of player p finished: an expansion when far from its start and at a gold mine."""
