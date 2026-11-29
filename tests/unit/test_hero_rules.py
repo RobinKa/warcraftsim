@@ -409,6 +409,29 @@ def test_the_group_counts_only_units_near_the_hero():
     assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == []
 
 
+@pytest.mark.parametrize("masks", [0, 2048, 32767])
+def test_a_patrol_into_a_strong_camp_is_an_attack(masks):
+    """A patrol on a point fights what it meets there and back, as an attack-move: bit 2048's test takes it (the test had
+    let it through: 40 of the heroes' 1,746 patrols in 65 recorded games of fgself-276, burst-276 and burst-probe went
+    to within 600 of a camp's centre). Off: sent as before; off the camp, and a footman's, sent."""
+    patrol = [851990, fx.POINT]
+    vocab = {**VOCAB, "orders": VOCAB["orders"] + [patrol]}
+    cls = len(vocab["orders"])
+    fx.set_econ_masks(masks)
+    bot = _bot(vocab)
+    st = _camp_game(bot, _footmen(0, 1, 100.0, 1500.0, first=40))
+    sent = _send(bot, st, {HERO: (cls, CAMP_XY)})
+    if masks & 2048:
+        assert sent == [] and bot.hero_camp_masked == 1
+        assert bot.hero_rule_counts()["hero_camp_masked"] == 1
+    else:
+        assert sent == [PointOrder(HERO, 851990, *_point(bot, CAMP_XY))]
+    off = (CAMP_XY[0] - 1000, CAMP_XY[1] - 600)
+    assert _send(bot, st, {HERO: (cls, off)}) == [PointOrder(HERO, 851990, *_point(bot, off))]
+    assert _send(bot, st, {40: (cls, CAMP_XY)}) == [PointOrder(40, 851990, *_point(bot, CAMP_XY))]  # (no hero)
+    assert getattr(bot, "hero_camp_masked", 0) == (1 if masks & 2048 else 0)
+
+
 def test_a_lone_hero_against_a_camp_stronger_than_it():
     """Alone, the camp stronger than the hero: masked even where its group (the hero and a summon) has the margin."""
     hero = _hero(650, 0, 0)

@@ -21,15 +21,15 @@ Bit 4096 (with 1024), the escape later: below ESCAPE_HP_LATE instead of ESCAPE_H
 hero immune (the user, 2026-11-28; 272's escapes: 9 deaths within 5.5 s of ~2,400), so the escape need only start before
 the death, and the hero fights on longer first.
 
-Bit 2048, no lone hero into a stronger camp (CreepMemory, camp_blocked): a hero's attack (attack-move on a point, an
-attack or a right-click on another player's or a creep's unit, an attack-move at a remembered enemy) whose point is within
-CAMP_ORDER_NEAR of a creep camp's centre is not sent while the hero's group (it and the player's units within
-teacher.ESCORT of it that fight) is not teacher.CREEP_MARGIN times the camp's strength, or while the hero is alone (no
-army unit of the player's within ESCORT: teacher._army_of) and the camp is stronger than the hero itself. The camps are
-the creeps the agent knows (CreepMemory): the map's at its first look (a player knows the map's camps, as the heuristic
-player's camps_of), each as it last saw it; one it sees dead, or whose place a unit of the player's stands near while it
-sees no creep there, is gone (as the heuristic player's "camps found empty"), and so is one the game's setup removed
-(SETUP_STEPS: a scenario's cleared natural, a late start's camps its captured game had killed).
+Bit 2048, no lone hero into a stronger camp (CreepMemory, camp_blocked): a hero's attack (attack-move or patrol on a
+point, an attack or a right-click on another player's or a creep's unit, an attack-move at a remembered enemy) whose
+point is within CAMP_ORDER_NEAR of a creep camp's centre is not sent while the hero's group (it and the player's units
+within teacher.ESCORT of it that fight) is not teacher.CREEP_MARGIN times the camp's strength, or while the hero is
+alone (no army unit of the player's within ESCORT: teacher._army_of) and the camp is stronger than the hero itself. The
+camps are the creeps the agent knows (CreepMemory): the map's at its first look (a player knows the map's camps, as the
+heuristic player's camps_of), each as it last saw it; one it sees dead, or whose place a unit of the player's stands
+near while it sees no creep there, is gone (as the heuristic player's "camps found empty"), and so is one the game's
+setup removed (SETUP_STEPS: a scenario's cleared natural, a late start's camps its captured game had killed).
 
 --inputs-camps (CampSlots; features.CAMPS): the same memory as the policy's inputs, the map's camps in fixed slots, each
 as last seen, against the player's nearest hero's group as bit 2048 measures it. The memory runs for them with or
