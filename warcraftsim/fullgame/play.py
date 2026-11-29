@@ -125,6 +125,8 @@ NGOL, EGOL = int.from_bytes(b"ngol", "big"), int.from_bytes(b"egol", "big")
 HERO_TRACK_S, HERO_HP_EVERY = 10.0, 2.0  # (its hit points over the last 10 s, a share every 2 s)
 HERO_NEAR, HERO_HALL_NEAR, HERO_DEATHS_MAX = 1200.0, 1500.0, 40  # (the armies around it; a hall near; records a game)
 CREEP_OWNER = 12  # (neutral hostile)
+# (--econ-masks bits 2048 and 16384: what BCAgent._into_camp kept from a camp -> the episode row's count of it)
+CAMP_MASKED = {"attack": "hero_camp_masked", "move": "hero_camp_masked_moves", "buy": "hero_camp_masked_buys"}
 ILLUSION = 512  # (UnitFlags.ILLUSION)
 HALL_CODES = fx.codes(int.from_bytes(c.encode(), "big") for c in (
     "htow", "hkee", "hcas", "ogre", "ostr", "ofrt", "unpl", "unp1", "unp2", "etol", "etoa", "etoe"))
@@ -509,10 +511,13 @@ class BCAgent:
                         self.sent_resources += [None] * (len(out) - len(self.sent_resources) - 1) + ["lumber"]
                     continue
                 gold_added[at] = gold_added.get(at, 0) + 1
-            if (camps is not None and oid in (ATTACK, fx.SMART) and int(sel[i, fx.C_FLAGS]) & fx.HERO
-                    and self._into_camp(sel, i, oid, kind, int(tgt[i]), int(bx[i]), int(by[i]), st, camps)):
-                self.hero_camp_masked = getattr(self, "hero_camp_masked", 0) + 1  # (--econ-masks bit 2048: into a creep
-                continue  # camp too strong for the hero's group; not sent, what it did)
+            masked = (self._into_camp(sel, i, oid, kind, int(tgt[i]), int(bx[i]), int(by[i]), st, camps)
+                      if camps is not None and (oid in (ATTACK, fx.SMART) or fx.CAMP_MOVES)
+                      and int(sel[i, fx.C_FLAGS]) & fx.HERO else "")
+            if masked:  # (--econ-masks bit 2048: into a creep camp too strong for the hero's group; not sent, what it did.
+                name = CAMP_MASKED[masked]  # bit 16384: its moves and buys there too, counted apart)
+                setattr(self, name, getattr(self, name, 0) + 1)
+                continue
             if self.full is not None and c >= self.full_from:  # (--full-vocab: its orders in the form the game takes them,
                 got = self._full(sel, i, c, oid, kind, int(tgt[i]), int(bx[i]), int(by[i]), st["n_own"], pay)  # or none)
                 if got is not None:
@@ -1045,41 +1050,71 @@ class BCAgent:
             elif self.t - t0 > _shopitems().PORTAL_STEPS + hr.LAND_SLACK:
                 del landing[hid]
 
-    def _into_camp(self, sel: np.ndarray, i: int, oid: int, kind: int, k: int, bx: int, by: int, st: dict, camps) -> bool:
+    def _into_camp(self, sel: np.ndarray, i: int, oid: int, kind: int, k: int, bx: int, by: int, st: dict, camps) -> str:
         """--econ-masks bit 2048: whether hero row i's attack (an attack-move on a point; an attack on a unit, or a
         right-click on another player's or a creep's; at a remembered enemy: an attack-move to where it was seen) goes
-        into a creep camp too strong for its group (herorules.camp_blocked). A right-click on a point is a move, on one's
-        own or a neutral building no attack: not looked at."""
+        into a creep camp too strong for its group (herorules.camp_blocked) -> "attack", or "" (not blocked, or not an
+        attack). Without bit 16384 a right-click on a point is a move, on one's own or a neutral unit no attack: not
+        looked at. With bit 16384 (features.CAMP_MOVES) the same test on its moves -> "move": a move or a right-click
+        on a point, a move on a unit, a right-click on one's own or a neutral unit or at a remembered enemy (sent as a
+        right-click where it was seen), each at its point or its target's place; and on its buy of a ware -> "buy", at
+        the shop it would walk to (the one the buy path below picks: shopitems.pick_shop with --shop-items, else the
+        one pointed at if it sells it, else the nearest that does): the goblin merchant stands ~190 from its guard's
+        centre."""
         rows = getattr(self, "rows", None)
         if rows is None:
-            return False
+            return ""
+        what = "attack"
         if kind == fx.POINT:
             if oid != ATTACK:
-                return False
+                if not (fx.CAMP_MOVES and oid in (fx.MOVE, fx.SMART)):
+                    return ""
+                what = "move"
             x, y = fx.bins_world(bx, by, self.view.sign)
         elif kind == fx.UNIT and 0 <= k < len(sel):
             target = sel[k]
-            if oid == fx.SMART and (k >= st.get("ghost0", len(sel))
-                                    or int(target[fx.C_OWNER]) not in (1 - self.player, CREEP_OWNER)):
-                return False
+            ghost = k >= st.get("ghost0", len(sel))
+            if oid >= TYPE_CODE:  # (a ware: bought at a shop the hero walks to)
+                if not fx.CAMP_MOVES or ghost or not is_ware(oid):
+                    return ""
+                if fx.SHOP_ITEMS and oid in _shopitems().ITEM_CODES:
+                    target = _shopitems().pick_shop(sel, oid, i, k, st["n_own"], fx.RACES[self.view.races[self.player]],
+                                                    self.t * self.view.step_seconds)
+                elif not sells(int(target[fx.C_TYPE]), oid):
+                    target = nearest_shop(sel, oid, sel[i])
+                if target is None:
+                    return ""
+                what = "buy"
+            elif oid == fx.SMART and (ghost or int(target[fx.C_OWNER]) not in (1 - self.player, CREEP_OWNER)):
+                if not fx.CAMP_MOVES:
+                    return ""
+                what = "move"
+            elif oid == fx.MOVE and fx.CAMP_MOVES and not ghost:  # (a move on a remembered enemy is not sent: below)
+                what = "move"
+            elif oid not in (ATTACK, fx.SMART):
+                return ""
             x, y = float(target[fx.C_X]), float(target[fx.C_Y])
         else:
-            return False
+            return ""
         if not camps.near(x, y):  # (no camp known near the point: the step's other looks need not be made)
-            return False
+            return ""
         camps.update(rows, self.player, self.t, force=True)  # (what it sees now: once a step at most)
-        return _lazy("herorules").camp_blocked(camps, rows, self.player, sel[i], x, y)
+        return what if _lazy("herorules").camp_blocked(camps, rows, self.player, sel[i], x, y) else ""
 
     def hero_rule_counts(self) -> dict:
         """--econ-masks bits 1024 and 2048: the episode row's counts. tp_escapes: town portal escapes sent,
         tp_escapes_home: those after which the hero stood by its hall; hero_camp_masked: heroes' attacks into a creep camp
-        too strong for them not sent."""
+        too strong for them not sent; with bit 16384 hero_camp_masked_moves and hero_camp_masked_buys: their moves
+        (right-clicks) there and their buys at a shop such a camp guards."""
         out = {}
         if fx.HERO_ESCAPE:
             out["tp_escapes"] = getattr(self, "tp_escapes", 0)
             out["tp_escapes_home"] = getattr(self, "tp_escapes_home", 0)
         if fx.CAMP_MASK:
             out["hero_camp_masked"] = getattr(self, "hero_camp_masked", 0)
+        if fx.CAMP_MOVES:
+            out["hero_camp_masked_moves"] = getattr(self, "hero_camp_masked_moves", 0)
+            out["hero_camp_masked_buys"] = getattr(self, "hero_camp_masked_buys", 0)
         return out
 
     def _to_trees(self, unit: int, current: int, gold, mine: int, xy: tuple) -> Command | None:

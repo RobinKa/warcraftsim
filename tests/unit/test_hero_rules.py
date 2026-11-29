@@ -65,10 +65,10 @@ def _rows(*units, t: int = 0, hall: bool = True) -> np.ndarray:
     return out
 
 
-def _bot():
+def _bot(vocab=VOCAB):
     from warcraftsim.fullgame.play import BCAgent
-    bot = BCAgent(None, VOCAB, 0, None)
-    bot.enc = fx.Encoder(VOCAB, np.zeros((len(VOCAB["orders"]) + 1, 3), np.int64))
+    bot = BCAgent(None, vocab, 0, None)
+    bot.enc = fx.Encoder(vocab, np.zeros((len(vocab["orders"]) + 1, 3), np.int64))
     bot.view = bot.enc.view(0, 1.0, [0, 1])
     bot.trees, bot.building_since = {}, {}
     return bot
@@ -448,3 +448,88 @@ def test_the_episode_row_takes_the_counts():
     src = (paths.REPO_ROOT / "warcraftsim" / "fullgame" / "selfplay.py").read_text()
     body = src[src.index("def play_one("):src.index("def film_game(")]
     assert "bots[side].hero_rule_counts()" in body
+
+
+# --- bit 16384 (with 2048): the camp test on a hero's moves and buys too -------------------------------------------------
+
+# (the goblin merchant ~190 from its guard's centre, as on Echo Isles; a move on a unit and a buy of a town portal)
+VOCAB_MOVES = {**VOCAB, "types": VOCAB["types"] + [code("ngme")],
+               "orders": VOCAB["orders"] + [[MOVE_ID, fx.UNIT], [code("stwp"), fx.UNIT]]}
+MOVE_UNIT, BUY = 6, 7
+MERCHANT = 300
+MERCHANT_XY = (CAMP_XY[0] + 190.0, CAMP_XY[1])
+
+
+def _merchant(t: int = 0) -> np.ndarray:
+    return _unit(MERCHANT, "ngme", fx.STRUCTURE, x=MERCHANT_XY[0], y=MERCHANT_XY[1], owner=15, hp=1000, maxhp=1000, t=t)
+
+
+def test_bit_16384_needs_2048():
+    import os
+    for v in (16384, 16384 | 1024 | 4096 | 511):
+        fx.set_econ_masks(v)
+        assert not fx.CAMP_MOVES and not fx.CAMP_MASK
+    fx.set_econ_masks(2048)
+    assert fx.CAMP_MASK and not fx.CAMP_MOVES
+    fx.set_econ_masks(2048 | 16384)
+    assert fx.CAMP_MASK and fx.CAMP_MOVES and os.environ["WARCRAFTSIM_ECON_MASK"] == "18432"
+    from warcraftsim import paths
+    src = (paths.REPO_ROOT / "warcraftsim" / "fullgame" / "selfplay.py").read_text()
+    assert "--econ-masks bit 16384 widens bit 2048's camp test: add 2048" in src
+
+
+@pytest.mark.parametrize("masks", [2048 | 16384, 8191 | 16384])
+def test_bit_16384_a_lone_hero_does_not_walk_or_shop_into_a_strong_camp(masks):
+    fx.set_econ_masks(masks)
+    bot = _bot(VOCAB_MOVES)
+    foot = _footmen(0, 1, CAMP_XY[0] - 300, CAMP_XY[1] + 300, first=40)  # (a footman of its own by the camp)
+    st = _camp_game(bot, _merchant(), foot)
+    assert _send(bot, st, {HERO: (MOVE, CAMP_XY)}) == []
+    assert _send(bot, st, {HERO: (SMART_POINT, (CAMP_XY[0] + 400, CAMP_XY[1] - 300))}) == []  # (500 from its centre)
+    assert _send(bot, st, {HERO: (SMART_UNIT, MERCHANT)}) == []  # (a right-click on the merchant: a move to it)
+    assert _send(bot, st, {HERO: (SMART_UNIT, 40)}) == []  # (on its own footman there)
+    assert _send(bot, st, {HERO: (MOVE_UNIT, 40)}) == []
+    assert _send(bot, st, {HERO: (BUY, MERCHANT)}) == []  # (its buy at the merchant the camp guards)
+    assert _send(bot, st, {HERO: (BUY, 40)}) == []  # (pointed elsewhere: the nearest merchant, the same)
+    counts = bot.hero_rule_counts()
+    assert (counts["hero_camp_masked_moves"], counts["hero_camp_masked_buys"], counts["hero_camp_masked"]) == (5, 2, 0)
+    # attacks counted as before; a move off the camp, to the weak camp, a footman's move: sent
+    assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == [] and bot.hero_camp_masked == 1
+    off = (CAMP_XY[0] - 1000, CAMP_XY[1] - 600)
+    assert _send(bot, st, {HERO: (MOVE, off)}) == [PointOrder(HERO, MOVE_ID, *_point(bot, off))]
+    assert _send(bot, st, {HERO: (SMART_POINT, WEAK_XY)}) == [PointOrder(HERO, fx.SMART, *_point(bot, WEAK_XY))]
+    assert _send(bot, st, {40: (MOVE, CAMP_XY)}) == [PointOrder(40, MOVE_ID, *_point(bot, CAMP_XY))]
+    assert bot.hero_camp_masked_moves == 5 and bot.hero_camp_masked_buys == 2
+
+
+def test_bit_16384_a_strong_group_shops_and_walks_there():
+    from warcraftsim.protocol import Buy
+    fx.set_econ_masks(2048 | 16384)
+    bot = _bot(VOCAB_MOVES)
+    st = _camp_game(bot, _merchant(), _footmen(0, 12, 100.0, 1500.0, first=40))  # (twelve footmen by the hero)
+    assert _send(bot, st, {HERO: (BUY, MERCHANT)}) == [Buy(HERO, MERCHANT, code("stwp"))]
+    bot = _bot(VOCAB_MOVES)
+    st = _camp_game(bot, _merchant(), _footmen(0, 12, 100.0, 1500.0, first=40))
+    assert _send(bot, st, {HERO: (MOVE, CAMP_XY)}) == [PointOrder(HERO, MOVE_ID, *_point(bot, CAMP_XY))]
+    assert _send(bot, st, {HERO: (SMART_UNIT, MERCHANT)}) == [TargetOrder(HERO, fx.SMART, MERCHANT)]
+    assert bot.hero_rule_counts() == {"hero_camp_masked": 0, "hero_camp_masked_moves": 0, "hero_camp_masked_buys": 0}
+
+
+def test_bit_16384_a_cleared_camp_lets_the_hero_shop():
+    from warcraftsim.protocol import Buy
+    fx.set_econ_masks(2048 | 16384)
+    bot = _bot(VOCAB_MOVES)
+    _camp_game(bot, _merchant())
+    st = _camp_game(bot, _merchant(), camp=False, t=hr.SETUP_STEPS)  # (the camp removed by the setup: gone)
+    assert _send(bot, st, {HERO: (BUY, MERCHANT)}) == [Buy(HERO, MERCHANT, code("stwp"))]
+
+
+def test_without_bit_16384_moves_and_buys_go_as_before():
+    from warcraftsim.protocol import Buy
+    fx.set_econ_masks(2048)
+    bot = _bot(VOCAB_MOVES)
+    st = _camp_game(bot, _merchant())
+    assert _send(bot, st, {HERO: (MOVE, CAMP_XY)}) == [PointOrder(HERO, MOVE_ID, *_point(bot, CAMP_XY))]
+    assert _send(bot, st, {HERO: (SMART_UNIT, MERCHANT)}) == [TargetOrder(HERO, fx.SMART, MERCHANT)]
+    assert _send(bot, st, {HERO: (BUY, MERCHANT)}) == [Buy(HERO, MERCHANT, code("stwp"))]
+    assert bot.hero_rule_counts() == {"hero_camp_masked": 0}

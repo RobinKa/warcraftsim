@@ -6152,7 +6152,12 @@ def main(argv: list[str] | None = None) -> int:
                     "Episode rows: tp_escapes, tp_escapes_home (the hero by its hall after the cast), "
                     "hero_camp_masked; a hero death within 30 s of an escape has escape_s. 4096 (with 1024; "
                     "features.ESCAPE_LATE): the escape below 15%% of the hero's hit points instead of 35%% (the portal's "
-                    "cast makes the hero immune: it need only start before the death)")
+                    "cast makes the hero immune: it need only start before the death). 16384 (with 2048; features."
+                    "CAMP_MOVES; the creeping analysis of 2026-11-29: 412 of 492 hero deaths to creeps were to the "
+                    "goblin merchant's guard, the hero alone on a shopping trip): bit 2048's test also on a hero's move "
+                    "and right-click on a point or unit (one's own, a neutral one, a remembered enemy's place) and on its "
+                    "buy at a shop (the one it would walk to) within 600 of such a camp. Episode rows: "
+                    "hero_camp_masked_moves, hero_camp_masked_buys")
     ap.add_argument("--order-masks", type=int, default=0, help="orders the game refuses, masked (ordermasks.py; bug "
                     "finder 10: fgself-225's refused orders). Bit 1: a unit-target spell's or ability's target only on "
                     "the entities its AbilityData targs1 lets it take (its side, the caster itself, a building, air or "
@@ -6750,6 +6755,8 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error(f"--z-shop {args.z_shop}: {p_} has no {args.z_shop} items bought per race (strategy.py --z-shop)")
     fx.set_fine(args.fine_points)  # (--fine-points; a policy with a fine head sets it again below, with its size)
     fx.set_macros_off(args.macros_off.split(","))
+    if args.econ_masks & 16384 and not args.econ_masks & 2048:
+        ap.error("--econ-masks bit 16384 widens bit 2048's camp test: add 2048")
     fx.set_econ_masks(args.econ_masks)
     fx.set_order_masks(args.order_masks)  # (--order-masks: before any network is loaded, model.load sets their tables)
     fx.set_value_tax(args.value_tax)  # (--value-tax: model.load gives every network the taxes' inputs, zero at first)
