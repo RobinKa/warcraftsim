@@ -516,7 +516,7 @@ class Production:
                          else ((u.id, u.owner) for u in obs.units))
             if self._scan is not None:  # (its mirror is no longer the dict's: it hands every pair again)
                 self._scan.clear()
-        self._under_way(obs.events)
+        self._under_way(obs.events, obs)
         for e in events:
             k = int(e.kind)
             if k == 6:  # a unit trained: a=building, b=the unit, c=its type
@@ -545,13 +545,35 @@ class Production:
 
     _STARTS = {5: "train", 8: "research", 11: "upgrade"}
     _ENDS = {6: "train", 7: "train", 9: "research", 10: "research", 12: "upgrade", 13: "upgrade"}
+    # (a hall's next tier: an upgrade's start names the type it upgrades from, w3sim.j W3S_OnUpgradeStart's
+    # GetUnitTypeId; fgself-276's traces showed "to Necropolis" for 280 steps while a necropolis became halls of the dead)
+    _NEXT_TIER = {int.from_bytes(a.encode(), "big"): int.from_bytes(b.encode(), "big") for a, b in (
+        ("htow", "hkee"), ("hkee", "hcas"), ("ogre", "ostr"), ("ostr", "ofrt"), ("unpl", "unp1"), ("unp1", "unp2"),
+        ("etol", "etoa"), ("etoa", "etoe"))}
 
-    def _under_way(self, events) -> None:
-        """The step's production and construction events -> self.now and self.frames (making_now)."""
+    @classmethod
+    def _upgrade_to(cls, building: int, old: int, obs) -> int:
+        """An upgrade's new type: a hall's next tier, else (a tower: a ziggurat or a scout tower has more than one) the
+        building's current order when it is a unit type (an upgrade's order is the new type's id), else the old type."""
+        new = cls._NEXT_TIER.get(old)
+        if new is not None or obs is None:
+            return old if new is None else new
+        ua = getattr(obs, "unit_array", None)
+        if ua is not None:  # (native observations: id 0, order 10)
+            hit = ua[ua[:, 0] == building]
+            order = int(hit[0, 10]) if len(hit) else 0
+        else:
+            order = next((int(u.order) for u in getattr(obs, "units", ()) if u.id == building), 0)
+        return order if order >> 24 >= 0x41 and order != old else old
+
+    def _under_way(self, events, obs=None) -> None:
+        """The step's production and construction events -> self.now and self.frames (making_now). `obs`: the step's
+        observation (an upgrade's new type: _upgrade_to)."""
         for e in events:
             k = int(e.kind)
             if k in self._STARTS:
-                self.now.setdefault(e.a, []).append((self._STARTS[k], int(e.b)))
+                code = self._upgrade_to(int(e.a), int(e.b), obs) if k == 11 else int(e.b)
+                self.now.setdefault(e.a, []).append((self._STARTS[k], code))
             elif k in self._ENDS:
                 got = self.now.get(e.a)
                 if got:
