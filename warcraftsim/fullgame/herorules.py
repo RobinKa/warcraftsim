@@ -30,9 +30,15 @@ the creeps the agent knows (CreepMemory): the map's at its first look (a player 
 player's camps_of), each as it last saw it; one it sees dead, or whose place a unit of the player's stands near while it
 sees no creep there, is gone (as the heuristic player's "camps found empty"), and so is one the game's setup removed
 (SETUP_STEPS: a scenario's cleared natural, a late start's camps its captured game had killed).
+
+--inputs-camps (CampSlots; features.CAMPS): the same memory as the policy's inputs, the map's camps in fixed slots, each
+as last seen, against the player's nearest hero's group as bit 2048 measures it. The memory runs for them with or
+without bit 2048.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 
@@ -161,10 +167,11 @@ class CreepMemory:
     see while a unit of the player's stands within CREEP_GONE_NEAR of its place is gone. The first look from step
     SETUP_STEPS on forgets the creeps with no row (the game's setup removed them: `setup`, done), and every look the
     ones it saw at the look before (`in_view`) with no row now (died between the looks: DIED_UNSEEN)."""
-    __slots__ = ("known", "at", "full_at", "looks", "started", "setup", "in_view", "_labels", "_camps")
+    __slots__ = ("known", "at", "full_at", "looks", "started", "setup", "in_view", "_labels", "_camps", "first")
 
     def __init__(self):
         self.known: dict[int, list] = {}
+        self.first: dict[int, list] = {}  # (the first look's, as they were then: --inputs-camps' slots, CampSlots)
         self.at, self.full_at, self.looks, self.started = -(10 ** 9), -(10 ** 9), 0, False
         self.setup, self.in_view = False, set()
         self._labels = self._camps = None
@@ -188,6 +195,7 @@ class CreepMemory:
                 return
             for i, x, y, ty, hp in live[:, [fx.C_ID, fx.C_X, fx.C_Y, fx.C_TYPE, fx.C_HP]].tolist():
                 known[i] = self._entry(x, y, ty, hp)
+            self.first = {i: list(e) for i, e in known.items()}
             self.started, self._camps, self.setup = True, None, t >= SETUP_STEPS
             return
         seen, changed = set(), False
@@ -255,6 +263,17 @@ class CreepMemory:
         return bool(len(cx)) and bool(((cx - x) ** 2 + (cy - y) ** 2 <= reach * reach).any())
 
 
+def hero_group(own: np.ndarray, hero) -> tuple[float, bool, float]:
+    """A hero's group as bit 2048 measures it -> (its strength: teacher._power of the hero and the player's units within
+    ESCORT of it that fight, no building, worker, illusion or unit inside; whether an army unit of the player's is within
+    ESCORT, teacher._army_of; the hero's own strength). `own`: the player's living units (features.own_alive)."""
+    hx, hy = float(hero[fx.C_X]), float(hero[fx.C_Y])
+    close = own[(own[:, fx.C_X] - hx) ** 2 + (own[:, fx.C_Y] - hy) ** 2 < tc.ESCORT ** 2]
+    fl = close[:, fx.C_FLAGS]
+    group = close[(fl & (fx.STRUCTURE | fx.WORKER | ILLUSION | LOADED | HIDDEN) == 0)]
+    return tc._power(group), bool(len(tc._army_of(close))), tc._power(np.asarray(hero).reshape(1, -1))
+
+
 def camp_blocked(memory: CreepMemory, rows: np.ndarray, player: int, hero: np.ndarray, x: float, y: float) -> bool:
     """--econ-masks bit 2048: whether a hero's attack at (x, y) goes into a creep camp too strong for it. The camp: the
     strongest known with its centre within CAMP_ORDER_NEAR of the point. Too strong: the hero's group (it and the
@@ -267,11 +286,176 @@ def camp_blocked(memory: CreepMemory, rows: np.ndarray, player: int, hero: np.nd
     if not hit.any():
         return False
     camp = float(power[hit].max())
-    own = fx.own_alive(rows, player)
-    hx, hy = float(hero[fx.C_X]), float(hero[fx.C_Y])
-    close = own[(own[:, fx.C_X] - hx) ** 2 + (own[:, fx.C_Y] - hy) ** 2 < tc.ESCORT ** 2]
-    fl = close[:, fx.C_FLAGS]
-    group = close[(fl & (fx.STRUCTURE | fx.WORKER | ILLUSION | LOADED | HIDDEN) == 0)]
-    if tc._power(group) < tc.CREEP_MARGIN * camp:
+    group, army, alone = hero_group(fx.own_alive(rows, player), hero)
+    if group < tc.CREEP_MARGIN * camp:
         return True
-    return not len(tc._army_of(close)) and tc._power(np.asarray(hero).reshape(1, -1)) < camp
+    return not army and alone < camp
+
+
+DEATH = 1  # (protocol.EventKind.DEATH: a the dying unit, b its killer)
+
+
+class CampSlots:
+    """--inputs-camps (features.CAMPS' comment): the map's camps in fixed slots for one player, from a CreepMemory's first
+    look: each camp of its creeps (teacher._camps, as CreepMemory.camps) one slot, the slots by their centres' distance
+    from the player's start (`sign`: its side; then x, then y), the nearest features.CAMP_SLOTS. values(): the step's
+    numbers, the camps as the memory last saw them (made again after each of its looks) against the player's living
+    heroes as they stand (every step). deaths(): the game's death events of the slots' creeps, for the episode row
+    alone: cleared_at, the game seconds at which the memory found a camp cleared that the player's units had killed more
+    of than anyone else (a late start's camps its captured game had killed are no one's)."""
+    __slots__ = ("n", "slot_of", "cx", "cy", "frame", "power0", "power", "cleared", "seen_at", "key", "kills",
+                 "cleared_at", "credited", "vec")
+
+    def __init__(self, memory: CreepMemory, sign: float):
+        first = memory.first
+        ids = list(first)
+        order = np.zeros(0, np.int64)
+        cx = cy = power0 = np.zeros(0)
+        label = np.zeros(0, np.int64)
+        if ids:
+            v = np.asarray([first[i] for i in ids], np.float64)
+            xy = np.zeros((len(ids), fx.C_Y + 1))
+            xy[:, fx.C_X], xy[:, fx.C_Y] = v[:, 0], v[:, 1]
+            label = tc._camps(xy)
+            k = int(label.max()) + 1
+            size = np.maximum(np.bincount(label, minlength=k), 1)
+            cx, cy = np.bincount(label, v[:, 0], k) / size, np.bincount(label, v[:, 1], k) / size
+            power0 = np.bincount(label, np.maximum(v[:, 3], 0), k) * np.bincount(label, v[:, 4], k) / 1000.0
+            ox, oy = fx.own_start(sign)
+            order = np.lexsort((cy, cx, np.hypot(cx - ox, cy - oy)))[:fx.CAMP_SLOTS]
+        slot = np.full(len(cx), -1)
+        slot[order] = np.arange(len(order))
+        self.slot_of = {i: int(slot[c]) for i, c in zip(ids, label.tolist()) if slot[c] >= 0}
+        self.n = n = len(order)
+        self.cx, self.cy, self.power0 = cx[order], cy[order], power0[order]
+        self.frame = np.asarray([fx._frame_xy1(float(x), float(y), sign) for x, y in zip(self.cx, self.cy)],
+                                np.float64).reshape(n, 2)
+        self.power, self.cleared = self.power0.copy(), np.zeros(n, bool)
+        self.seen_at = np.full(n, -10.0 ** 9)
+        self.key = self.vec = None
+        self.kills = np.zeros((n, 2), np.int64)  # (each camp's creeps killed: by the player's units, by anyone else's)
+        self.cleared_at: list[float] = []
+        self.credited = np.zeros(n, bool)
+
+    def deaths(self, events: np.ndarray, rows: np.ndarray, player: int) -> None:
+        """The step's death events (step, kind, a, b, c) of the slots' creeps -> kills (the killer's owner from the
+        rows; none, or not the player's: anyone else's)."""
+        ev = events[events[:, 1] == DEATH]
+        for a, b in (ev[:, [2, 3]].tolist() if len(ev) else ()):
+            s = self.slot_of.get(int(a))
+            if s is None:
+                continue
+            who = rows[rows[:, fx.C_ID] == b, fx.C_OWNER] if b else ()
+            self.kills[s, 0 if len(who) and int(who[0]) == player else 1] += 1
+
+    def values(self, memory: CreepMemory, rows: np.ndarray, player: int, t: int, step_s: float) -> np.ndarray:
+        """The step's features.CAMP_F numbers (slot after slot, features.CAMP_NAMES each), made at each of the memory's
+        looks (every CREEP_LOOK steps, 2 s, and the forced ones) and kept between them: the camps as it looked then, the
+        heroes as they stood then (~120 us a make with 16 camps and two heroes, most of it their groups' strengths: ~30 us
+        a step)."""
+        key = (memory.at, memory.full_at, memory.looks)
+        if key == self.key and self.vec is not None:
+            return self.vec
+        self.key = key
+        out = np.zeros((fx.CAMP_SLOTS, fx.CAMP_PER), np.float32)
+        n = self.n
+        if not n:
+            self.vec = out.reshape(-1)
+            return self.vec
+        hp, dps, cnt = np.zeros(n), np.zeros(n), np.zeros(n, np.int64)
+        slot_of = self.slot_of
+        for i, e in memory.known.items():
+            k = slot_of.get(i)
+            if k is not None:
+                hp[k] += max(e[3], 0)
+                dps[k] += e[4]
+                cnt[k] += 1
+        power, cleared, p0 = hp * dps / 1000.0, cnt == 0, self.power0
+        self.power, self.cleared = power, cleared
+        for i in memory.in_view:
+            k = slot_of.get(i)
+            if k is not None:
+                self.seen_at[k] = memory.at
+        for k in np.flatnonzero(cleared & ~self.credited).tolist():
+            if self.kills[k, 0] > self.kills[k, 1]:
+                self.credited[k] = True
+                self.cleared_at.append(round(t * step_s, 1))
+        out[:n, 0:2] = self.frame
+        out[:n, 2] = np.where(cleared, 0.0, np.where(p0 > 0, np.minimum(power / np.maximum(p0, 1e-9), 1.0), 1.0))
+        out[:n, 3] = np.sqrt(power / fx.CAMP_POWER)
+        out[:n, 4] = cleared
+        own = fx.own_alive(rows, player)
+        fl = own[:, fx.C_FLAGS]
+        heroes = own[(fl & fx.HERO > 0) & (fl & (ILLUSION | LOADED | HIDDEN) == 0)]
+        live = np.flatnonzero(~cleared).tolist()
+        if len(heroes):
+            hx, hy = heroes[:, fx.C_X].astype(np.float64), heroes[:, fx.C_Y].astype(np.float64)
+            d2 = (hx[:, None] - self.cx[None, :]) ** 2 + (hy[:, None] - self.cy[None, :]) ** 2
+            near = d2.argmin(0).tolist()
+            groups: dict[int, tuple] = {}  # (each hero's group once, only those nearest a camp left)
+            margin = tc.CREEP_MARGIN
+            for k in live:
+                h = near[k]
+                g = groups.get(h)
+                if g is None:
+                    g = groups[h] = hero_group(own, heroes[h])
+                group, army, alone = g
+                camp = float(power[k])
+                out[k, 5] = min(max(math.log2(max(group, 1e-6) / max(margin * camp, 1e-6)) / 4.0, -1.0), 1.0)
+                out[k, 6] = group >= margin * camp and (army or alone >= camp)  # (not camp_blocked)
+            out[:n, 7] = np.minimum(np.sqrt(d2.min(0)) / fx.CAMP_FAR, 1.0)
+        else:
+            out[live, 5] = -1.0
+            out[:n, 7] = 1.0
+        out[:n, 8] = np.minimum((t - self.seen_at) * step_s / fx.CAMP_SEEN_S, 1.0)
+        self.vec = out.reshape(-1)
+        return self.vec
+        key = (memory.at, memory.full_at, memory.looks)
+        if key != self.key:  # (a look since: the camps as the memory has them now)
+            self.key = key
+            hp, dps, cnt = np.zeros(n), np.zeros(n), np.zeros(n, np.int64)
+            slot_of = self.slot_of
+            for i, e in memory.known.items():
+                s = slot_of.get(i)
+                if s is not None:
+                    hp[s] += max(e[3], 0)
+                    dps[s] += e[4]
+                    cnt[s] += 1
+            self.power, self.cleared = hp * dps / 1000.0, cnt == 0
+            for i in memory.in_view:
+                s = slot_of.get(i)
+                if s is not None:
+                    self.seen_at[s] = memory.at
+            for s in np.flatnonzero(self.cleared & ~self.credited).tolist():
+                if self.kills[s, 0] > self.kills[s, 1]:
+                    self.credited[s] = True
+                    self.cleared_at.append(round(t * step_s, 1))
+        power, cleared, p0 = self.power, self.cleared, self.power0
+        out[:n, 0:2] = self.frame
+        out[:n, 2] = np.where(cleared, 0.0, np.where(p0 > 0, np.minimum(power / np.maximum(p0, 1e-9), 1.0), 1.0))
+        out[:n, 3] = np.sqrt(power / fx.CAMP_POWER)
+        out[:n, 4] = cleared
+        own = fx.own_alive(rows, player)
+        fl = own[:, fx.C_FLAGS]
+        heroes = own[(fl & fx.HERO > 0) & (fl & (ILLUSION | LOADED | HIDDEN) == 0)]
+        live = np.flatnonzero(~cleared)
+        if len(heroes):
+            hx, hy = heroes[:, fx.C_X].astype(np.float64), heroes[:, fx.C_Y].astype(np.float64)
+            d2 = (hx[:, None] - self.cx[None, :]) ** 2 + (hy[:, None] - self.cy[None, :]) ** 2
+            near = d2.argmin(0)
+            groups: dict[int, tuple] = {}  # (each hero's group once, only those nearest a camp left)
+            for s in live.tolist():
+                h = int(near[s])
+                g = groups.get(h)
+                if g is None:
+                    g = groups[h] = hero_group(own, heroes[h])
+                group, army, alone = g
+                camp = float(power[s])
+                out[s, 5] = min(max(np.log2(max(group, 1e-6) / max(tc.CREEP_MARGIN * camp, 1e-6)) / 4.0, -1.0), 1.0)
+                out[s, 6] = group >= tc.CREEP_MARGIN * camp and (army or alone >= camp)  # (not camp_blocked)
+            out[:n, 7] = np.minimum(np.sqrt(d2.min(0)) / fx.CAMP_FAR, 1.0)
+        else:
+            out[live, 5] = -1.0
+            out[:n, 7] = 1.0
+        out[:n, 8] = np.minimum((t - self.seen_at) * step_s / fx.CAMP_SEEN_S, 1.0)
+        return out.reshape(-1)
