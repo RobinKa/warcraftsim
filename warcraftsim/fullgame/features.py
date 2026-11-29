@@ -428,6 +428,40 @@ SUM_NAMES = ("enemy towers known / 10", "enemy towers' hit points (as last seen)
              "gold workers per worked mine / 5: max", "workers on gold / 20", "workers on lumber / 20",
              "workers idle / 10", "workers building / 10", "gold gathered in the last 60 s / 1000",
              "lumber gathered in the last 60 s / 1000")
+# selfplay --inputs-camps 1 (with inputs 2 or 3; docs/proposals/creeping-analysis-2026-11-29.md, finding 2 and proposal
+# 1): the map's creep camps as a player knows them, CAMP_PER numbers for each of CAMP_SLOTS camps in the global vector
+# after --inputs-summary's (before the privileged flag). The policy killed 0.7-0.9 creeps a game (people 17 by minute 10)
+# and could see no camp: --inputs 2 keeps no memory of creeps, and the two nearest camps stand 2,200-2,300 from the start,
+# out of sight (no camp in view in 60 player-games checked at 0, 30 and 60 s); its heroes were at level 1.2-1.45 at
+# minute 6 against people's 2.6. The camps are herorules.CreepMemory's (the map's creeps at the first look, a player
+# knows the map, then as it sees them; bug finder 14's fixes), run for these inputs whether or not --econ-masks bit 2048
+# is on: each camp of the first look's creeps (teacher._camps' single link) one slot, the slots in the order of their
+# distance from the player's own start (the map is mirrored: its own camps first, the same order for both sides), the
+# nearest CAMP_SLOTS (Echo Isles has 16; a map with fewer leaves zeros). Each slot (herorules.CampSlots):
+#   its place in the player's frame (the entities' x and y: _frame_xy1)
+#   its strength as last seen over its strength at the first look (teacher._power: hit points x damage a second; 1
+#     intact, 0 cleared) and sqrt(its strength as last seen / CAMP_POWER) (Lanchester's strength grows with the square
+#     of a group's size: Echo Isles' gnolls ~25, the goblin merchant's guard ~105, the kobolds ~140, a level-1 hero
+#     alone ~10, with five footmen ~135; 0.3-0.75 for its camps)
+#   cleared: no creep of it known
+#   the player's nearest living hero's group (it and the player's units within teacher.ESCORT that fight, as bit 2048's
+#     test) over teacher.CREEP_MARGIN times the camp: log2 / 4 within -1..1 (0: bit 2048's margin; -1 with no hero alive,
+#     0 for a cleared camp), and 1 when bit 2048's test would let that hero in (herorules.camp_blocked's, this camp's)
+#   that hero's distance to it / 10000 (1 with no hero alive)
+#   the seconds since a creep of it was last in view / 300 (1: never, or 300 s ago)
+# A block of global numbers, not remembered rows among the entities (the proposal's sketch): the camps are a fixed,
+# small set on a fixed map, so a fixed slot per camp lets the point head tie a slot's numbers to that camp's bins, which
+# never move; rows would take 16 of MAX_ENT's 160 entity slots (games use up to ~130), go through the C view path
+# (featnative.view_step builds the entities) and change the attention's sums for a network without weights for them
+# (identical outputs would need a hiding bias and a fade, as inputs 3's ghosts). Here a network loaded without them
+# reads them with zero weights (model.adapt_config, grow_glob): its outputs as before. 0: none (as before, bit for bit)
+CAMPS = int(os.environ.get("WARCRAFTSIM_INPUTS_CAMPS", "0") or 0)
+CAMP_SLOTS, CAMP_PER = 16, 9
+CAMP_F = CAMP_SLOTS * CAMP_PER
+CAMP_POWER, CAMP_FAR, CAMP_SEEN_S = 250.0, 10000.0, 300.0
+CAMP_NAMES = ("x", "y", "strength left / at the first look", "sqrt(strength left / 250)", "cleared",
+              "nearest hero's group over 2x it: log2 / 4", "the camp test lets that hero in",
+              "that hero's distance / 10000", "seconds since seen / 300")
 
 
 # privileged information (selfplay --opsd-coef, --opsd-share: self-distillation from the same network given what the
@@ -458,7 +492,8 @@ def set_inputs(v: int, privileged: bool | None = None) -> None:
     if privileged is not None:
         PRIVILEGED = bool(privileged)
     F = F_BASE if INPUTS < 2 else A_PROD + PROD_F if INPUTS < 3 else A_MEM + MEM_F
-    GX = 0 if INPUTS < 2 else 3 + (SUM_F if SUMMARY else 0)  # (the clock, then --inputs-summary's)
+    GX = 0 if INPUTS < 2 else 3 + (SUM_F if SUMMARY else 0) + (CAMP_F if CAMPS else 0)  # (the clock, then
+    # --inputs-summary's, then --inputs-camps')
     if PRIVILEGED:
         A_HID, F, GX = F, F + 1, GX + 1
     globals()["A_OBS"] = -1
@@ -483,13 +518,28 @@ def set_inputs_summary(v) -> None:
     set_inputs(INPUTS)
 
 
-def gx_parts(gx: int, privileged: bool) -> tuple[int, int, int]:
-    """A network's GX numbers (its config's "gx") -> (the clock's, --inputs-summary's, the privileged flag's): the flag
-    last when it has one (config "privileged"), the clock's 3 first when there are as many (inputs 2), the rest the
-    summary's (it comes with the clock only)."""
+def set_inputs_camps(v) -> None:
+    """--inputs-camps: 1 the map's creep camps (CAMPS, herorules.CampSlots) after --inputs-summary's numbers, with
+    inputs 2 or 3; 0 none. GX follows (set_inputs with the inputs as they are)."""
+    global CAMPS
+    CAMPS = 1 if int(v or 0) else 0
+    os.environ["WARCRAFTSIM_INPUTS_CAMPS"] = str(CAMPS)  # (processes started anew)
+    set_inputs(INPUTS)
+
+
+def gx_parts(gx: int, privileged: bool) -> tuple[int, int, int, int]:
+    """A network's GX numbers (its config's "gx") -> (the clock's, --inputs-summary's, --inputs-camps', the privileged
+    flag's): the flag last when it has one (config "privileged"), the clock's 3 first when there are as many (inputs 2),
+    the rest the summary's SUM_F and the camps' CAMP_F, either or both (they come with the clock only; told apart by
+    their widths)."""
     flag = 1 if privileged and gx > 0 else 0
     clock = 3 if gx - flag >= 3 else 0
-    return clock, gx - flag - clock, flag
+    rest = gx - flag - clock
+    camps = CAMP_F if rest >= CAMP_F else 0
+    if rest - camps not in (0, SUM_F):
+        raise ValueError(f"a global vector's {gx} numbers after the strategy block: no layout of the clock (3), the "
+                         f"summary ({SUM_F}), the camps ({CAMP_F}) and the privileged flag fits")
+    return clock, rest - camps, camps, flag
 
 
 # selfplay --tech-mask: orders the player lacks the tech for (techtree: a building, a tier, an altar; a research at
@@ -776,6 +826,12 @@ ESCAPE_LATE = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 4096 > 0
 # of retraining, no second town portal or dust held, and with 1024 no town portal sold (BUY_MASK: View.buy_masks in the
 # network's mask, play.BCAgent for the hero given the order; fullvocab.Checks.mask and play.BCAgent._full the sale)
 BUY_MASK = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 8192 > 0
+# --econ-masks bit 16384 (with 2048; docs/proposals/creeping-analysis-2026-11-29.md, finding 7 and proposal 3): bit 2048's
+# camp test also on a hero's move and right-click on a point or unit (one's own, a neutral one, a remembered enemy's
+# place) and on its buy at a shop (play.BCAgent._into_camp): of 492 hero deaths to creeps without a target, 412 were to the
+# goblin merchant's guard (berserkers, an ogre mauler), the hero alone ~7,800 from its hall: shopping trips, which the
+# attack test never saw. Not sent, counted (hero_camp_masked_moves, hero_camp_masked_buys)
+CAMP_MOVES = int(os.environ.get("WARCRAFTSIM_ECON_MASK", "0") or 0) & 18432 == 18432
 GOLD_CAP_WORKERS = {"human": int.from_bytes(b"hpea", "big"), "orc": int.from_bytes(b"opeo", "big")}
 GOLD_CAP_HALLS = {r: tuple(int.from_bytes(c.encode(), "big") for c in ECON_WORKERS[r][1]) for r in GOLD_CAP_WORKERS}
 GOLD_FULL, GOLD_SATURATED = MINE_WORKERS, 6  # (the second: teacher.SATURATED's, tests/unit/test_gold_cap.py)
@@ -829,12 +885,14 @@ def set_econ_masks(v) -> None:
     portal's cast makes the hero immune), bit 8192 no detours, no futile buys (BUY_MASK: a hero's item bought only with a
     shop that sells it within shopitems.BUY_NEAR of it, no dust of appearance before the player has seen an enemy unit
     that can turn invisible, never the tome of retraining, no second town portal or dust held, and with bit 1024 no town
-    portal sold: View.buy_masks, play.BCAgent.commands, fullvocab.Checks.mask). All races."""
+    portal sold: View.buy_masks, play.BCAgent.commands, fullvocab.Checks.mask), bit 16384 with 2048 the camp test also on
+    a hero's moves, right-clicks and buys (CAMP_MOVES: play.BCAgent._into_camp). All races."""
     global ECON_MASK, REVIVE_RESERVE, NE_LEAN, DETONATE_MASK, REPAIR_MASK, MILITIA_MASK, FUTILE_MASK, BURROW_MASK
-    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE, BUY_MASK
+    global TREE_HARVEST, GOLD_CAP, HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE, BUY_MASK, CAMP_MOVES
     v = int(v or 0)
     HERO_ESCAPE, CAMP_MASK, ESCAPE_LATE = bool(v & 1024), bool(v & 2048), bool(v & 4096)
     BUY_MASK = bool(v & 8192)
+    CAMP_MOVES = CAMP_MASK and bool(v & 16384)
     GOLD_CAP = bool(v & 512)
     TREE_HARVEST = bool(v & 256)
     BURROW_MASK = bool(v & 128)  # (bit 128: orc's burrows, View.chores and play.BCAgent)
@@ -1224,6 +1282,7 @@ def describe_spaces(vocab: dict, order_names: dict[int, str] | None = None, agen
             + [f"strategy: slot {k} {w}" for w in ("made", "time / horizon") for k in range(ZDIM // 2)]
             + (["time of day: sin", "time of day: cos", "night"] if GX else [])
             + ([f"summary: {k}" for k in SUM_NAMES] if enc.SUM else [])
+            + ([f"camp {s}: {k}" for s in range(CAMP_SLOTS) for k in CAMP_NAMES] if enc.CAMPS else [])
             + [f"privileged (value only): opponent {k}" for k in ("gold / 1000", "lumber / 1000", "food used / 100",
                                                                    "food cap / 100", "upkeep / 2")]
             + [f"privileged (value only): {side} {k}" for side in ("own", "enemy")
@@ -1353,8 +1412,10 @@ class Encoder:
         self.order_kind = np.array([IMMEDIATE] + [k[1] for k in vocab["orders"]], np.int64)
         self.G0 = 6 + 2 * len(RACES) + len(self.upgrade_index)  # what the player knows
         self.ZD = ZDIM  # the target strategy (strategy.vector; none: zeros)
-        self.GX = GX  # the clock (inputs 2), --inputs-summary's numbers (SUM of them) and the privileged flag
+        self.GX = GX  # the clock (inputs 2), --inputs-summary's numbers (SUM of them), --inputs-camps' (CAMPS of them)
+        # and the privileged flag
         self.SUM = SUM_F if SUMMARY and INPUTS >= 2 else 0
+        self.CAMPS = CAMP_F if CAMPS and INPUTS >= 2 else 0
         self.VT = VTAX  # (--value-tax: the game's taxes at the end, View.tax)
         # and what only the value reads (privileged: the whole game, View.priv; the taxes)
         self.G = self.G0 + self.ZD + self.GX + PRIV + self.VT
@@ -2094,6 +2155,34 @@ class View:
         """--inputs-summary: the enemy towers the player knows now (View.summary's; the episode row's)."""
         return sum(1 for tw, *_ in self.__dict__.get("fort_known", {}).values() if tw)
 
+    def creep_memory(self, rows: np.ndarray, t: int):
+        """The creeps the agent knows (herorules.CreepMemory, looked at every few steps: CREEP_LOOK), made at the first
+        call: --econ-masks bit 2048's camp test and --inputs-camps read the same one."""
+        mem = self.__dict__.get("creeps_known")
+        if mem is None:
+            mem = self.creeps_known = _mod("herorules").CreepMemory()
+        mem.update(rows, self.player, t)
+        return mem
+
+    def camps(self, rows: np.ndarray, events: np.ndarray, t: int) -> np.ndarray:
+        """--inputs-camps: the step's CAMP_F numbers (CAMPS' comment; herorules.CampSlots, made once the memory has had
+        its first look; zeros before) and the episode row's camps cleared by the player (CampSlots.deaths: the game's
+        death events, logging only)."""
+        mem = self.creep_memory(rows, t)
+        slots = self.__dict__.get("camp_slots")
+        if slots is None:
+            if not mem.started:
+                return np.zeros(CAMP_F, np.float32)
+            slots = self.camp_slots = _mod("herorules").CampSlots(mem, self.sign)
+        if len(events):
+            slots.deaths(events, rows, self.player)
+        return slots.values(mem, rows, self.player, t, self.step_seconds)
+
+    def camps_cleared(self) -> list:
+        """--inputs-camps: the game seconds at which the player cleared a camp (the episode row's camps_cleared_at)."""
+        slots = self.__dict__.get("camp_slots")
+        return list(slots.cleared_at) if slots is not None else []
+
     def has_hero(self, rows: np.ndarray, own_hero: np.ndarray | None = None, hero_types: list | None = None) -> bool:
         """Whether the player has had a hero (dead ones stay among the rows) or makes one now: its first is free.
         `own_hero`: the rows' mask of the player's heroes, when the caller has it (or `hero_types`: their types)."""
@@ -2670,6 +2759,8 @@ class View:
             g[x:x + 3] = math.sin(ang), math.cos(ang), float(hour < DAWN or hour >= DUSK)
             if enc.SUM:  # (--inputs-summary: after the clock)
                 g[x + 3:x + 3 + enc.SUM] = self.summary(rows, me, t)
+            if enc.CAMPS:  # (--inputs-camps: after the summary's)
+                g[x + 3 + enc.SUM:x + 3 + enc.SUM + enc.CAMPS] = self.camps(rows, events, t)
         at = enc.G0 + enc.ZD + enc.GX
         if fast:  # (View.priv's numbers: the per-side block made by view_step)
             if opp is not None:
@@ -2720,10 +2811,8 @@ class View:
             if avail is not None:
                 self.gold_full(avail)
         if CAMP_MASK:  # (--econ-masks bit 2048: the creeps the agent knows, looked at every few steps; their camps are
-            mem = self.__dict__.get("creeps_known")  # read at a hero's attack order, play.BCAgent._into_camp)
-            if mem is None:
-                mem = self.creeps_known = _mod("herorules").CreepMemory()
-            mem.update(rows, player, t)
+            self.creep_memory(rows, t)  # read at a hero's attack order, play.BCAgent._into_camp; --inputs-camps' look
+            # above, this step's already)
         if avail is not None and ORDER_MASKS & 2:  # (--order-masks 2: a toggle against its state, ordermasks.Toggles)
             tg = self.__dict__.get("toggles")
             if tg is None:

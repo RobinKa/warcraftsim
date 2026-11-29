@@ -124,7 +124,7 @@ def test_the_inputs_summary_reaches_every_game(tmp_path):
     assert worker.count('fx.set_inputs_summary(cfg.get("inputs_summary", 0))') >= 2
     assert 'fx.set_inputs_summary(cfg.get("inputs_summary", 0))' in (fg / "render_request.py").read_text()
     remote = (paths.REPO_ROOT / "scripts" / "remote_eval.py").read_text()
-    assert '"inputs_summary")' in remote[remote.index("SETTINGS_NAMED = "):]
+    assert '"inputs_summary"' in remote[remote.index("SETTINGS_NAMED = "):].split("\n")[0]
     run = tmp_path / "fgself-x"
     run.mkdir()
     config = {"runs": str(tmp_path), "map": "echo100", "step_seconds": "0.5", "max_minutes": "40.0", "races": "all",
@@ -170,3 +170,47 @@ def test_the_econ_masks_reach_the_actors_and_the_evaluation_games(tmp_path):
         assert fx.HERO_ESCAPE and fx.CAMP_MASK and fx.GOLD_CAP
     finally:
         fx.set_econ_masks(0)
+
+
+def test_the_inputs_camps_reach_every_game(tmp_path):
+    """--inputs-camps (the global vector's width, as --inputs-summary's): in the actors' cfg (the box's games: the
+    gateway's cfg), set by the inference server's and the actors' processes, in the evaluation worker's cfg from run.json
+    and set by its processes, by a render request's and a cloning fit's (bc.apply_run), in the remote evaluation's launch
+    key, by configure_for from a checkpoint's width; set before any network is loaded."""
+    import json
+    import os
+
+    from warcraftsim.fullgame import bc, evalworker
+    from warcraftsim.fullgame import features as fx
+    assert "inputs_camps" in _cfg_written() and '"inputs_camps": args.inputs_camps' in SRC
+    assert SRC.count('fx.set_inputs_camps(cfg.get("inputs_camps", 0))') >= 2  # (inference_main, actor_main)
+    main = SRC[SRC.index("fx.set_inputs(args.inputs, "):]
+    assert main.index("fx.set_inputs_camps(args.inputs_camps)") < main.index("load(")
+    fg = paths.REPO_ROOT / "warcraftsim" / "fullgame"
+    worker = (fg / "evalworker.py").read_text()
+    assert '"inputs_camps": num("inputs_camps", 0, int)' in worker
+    assert worker.count('fx.set_inputs_camps(cfg.get("inputs_camps", 0))') >= 2
+    assert 'fx.set_inputs_camps(cfg.get("inputs_camps", 0))' in (fg / "render_request.py").read_text()
+    assert "fx.set_inputs_camps(int(parts[2] > 0))" in (fg / "model.py").read_text()  # (configure_for)
+    remote = (paths.REPO_ROOT / "scripts" / "remote_eval.py").read_text()
+    assert '"inputs_camps"' in remote[remote.index("SETTINGS_NAMED = "):].split("\n")[0]
+    run = tmp_path / "fgself-x"
+    run.mkdir()
+    config = {"runs": str(tmp_path), "map": "echo100", "step_seconds": "0.5", "max_minutes": "40.0", "races": "all",
+              "eval_checkpoints": "[]", "inputs": "2", "inputs_summary": "1", "inputs_camps": "1"}
+    (run / "run.json").write_text(json.dumps({"config": config, "launch": {"argv": []}}))
+    cfg, _ = evalworker.run_config(run, "laptop", 4, "1")
+    assert cfg["inputs_camps"] == 1 and cfg["inputs_summary"] == 1
+    saved_env = dict(os.environ)
+    saved = {k: v for k, v in vars(fx).items() if k.isupper()}
+    try:
+        bc.apply_run({"inputs": "2", "inputs_summary": "1", "inputs_camps": "1", "map": "duelrush"})
+        assert fx.CAMPS and fx.SUMMARY and fx.GX == 3 + fx.SUM_F + fx.CAMP_F
+        assert os.environ["WARCRAFTSIM_INPUTS_CAMPS"] == "1"
+        bc.apply_run({"inputs": "2", "map": "duelrush"})  # (a run from before: none)
+        assert not fx.CAMPS and fx.GX == 3
+    finally:
+        vars(fx).update(saved)
+        os.environ.clear()
+        os.environ.update(saved_env)
+    assert '"camps_cleared_at": bots[side].view.camps_cleared()' in SRC  # (the episode row's camps cleared)
