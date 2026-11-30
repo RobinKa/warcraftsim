@@ -100,7 +100,7 @@ def random_rows(net, x: torch.Tensor, E: int, rng) -> torch.Tensor:
 
 
 def warm(nets, infer, past, swap, keys) -> None:
-    S.warm_inference(nets, infer, past, swap, keys)
+    S.warm_inference(nets, infer, past, swap, keys, cap_slots=True)  # (as the C++ loop's server)
 
 
 def entities_of(net, W: int, entities) -> int:

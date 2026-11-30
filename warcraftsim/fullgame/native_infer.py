@@ -156,7 +156,7 @@ class NativeServer:
         # (paststack.PastStack), instead of --infer-past-slots' network copies with a call each
         self.stack = int(cfg.get("infer_past_stack", 0) or 0)
         self.stacks: dict[str, object] = {}  # architecture -> its PastStack
-        warm_inference(self.nets, self.infer, self.past, self.swap, keys, past_slots=not self.stack)
+        warm_inference(self.nets, self.infer, self.past, self.swap, keys, past_slots=not self.stack, cap_slots=True)
         if self.stack:
             self._warm_stacks(keys, prec, fuse)
         print(f"native inference: graphs captured in {time.time() - t0:.0f} s"

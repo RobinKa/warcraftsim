@@ -829,7 +829,7 @@ def launch_round(groups: dict, nets: Nets, infer: Inference, past: Inference, sw
 
 
 def warm_inference(nets: Nets, infer: Inference, past: Inference, swap: PastNet, keys: list[str],
-                   past_slots: bool = True) -> None:
+                   past_slots: bool = True, cap_slots: bool = False) -> None:
     """Capture every shape's graph now (the current network's; each past snapshot slot's, for each
     architecture among `keys`): an inference thread next to the learner must not capture later. `past_slots` False
     (--infer-past-stack: the past snapshots' stacks capture their own, NativeServer): the current network's alone."""
@@ -854,10 +854,12 @@ def warm_inference(nets: Nets, infer: Inference, past: Inference, swap: PastNet,
             members[arch_key(src.config)] = members.get(arch_key(src.config), 0) + 1
     mine = arch_key(net.config)
     for arch, src in archs.items():
-        # (an older architecture than the current network's: its snapshots are those listed now, a round never holds
-        # more of them than that, so no more slots than snapshots (each slot a network copy, its graphs and their
-        # pool). The current one's: --infer-past-slots, its new snapshots and exploiter versions come and go)
-        slots = swap.slots if arch == mine else min(swap.slots, max(1, members.get(arch, 0)))
+        # (cap_slots, the C++ loop's, whose slots are an architecture's own: an older architecture than the current
+        # network's has the snapshots listed now, a round never holds more of them than that, so no more slots than
+        # snapshots (each slot a network copy, its graphs and their pool). The current one's: --infer-past-slots, its
+        # new snapshots and exploiter versions come and go. The Python server's slot numbers are shared by the
+        # architectures (PastNet.slot): all of them warmed, as before)
+        slots = swap.slots if arch == mine or not cap_slots else min(swap.slots, max(1, members.get(arch, 0)))
         for k in range(slots):
             slot_net = swap.get(f"warm:{id(src)}", src, k)
             for B in reversed(past.buckets):

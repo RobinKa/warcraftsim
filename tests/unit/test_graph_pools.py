@@ -150,12 +150,17 @@ def test_an_older_architecture_gets_no_more_slots_than_its_snapshots(monkeypatch
     current, five, ten = small_net(0), small_net(1, layers=2), small_net(2, layers=3)
     table = {"five-a": five, "five-b": five, "ten-a": ten}
     nets = types.SimpleNamespace(current=current, get=lambda key: table[key])
-    warm_inference(nets, infer, past, swap, ["five-a", "five-b", "ten-a", "five-a"])
+    warm_inference(nets, infer, past, swap, ["five-a", "five-b", "ten-a", "five-a"], cap_slots=True)
     per_arch = {}
     for arch, slot in swap.hosts:
         per_arch.setdefault(arch, []).append(slot)
     assert {a: sorted(v) for a, v in per_arch.items()} == {arch_key(current.config): list(range(10)),
                                                           arch_key(five.config): [0, 1], arch_key(ten.config): [0]}
+    # (the Python server's slot numbers are every architecture's (PastNet.slot): all warmed there, as before)
+    swap2 = PastNet(cpu, slots=10)
+    warm_inference(nets, infer, past, swap2, ["five-a", "five-b", "ten-a"])
+    assert len(swap2.hosts) == 3 * 10
+    assert "cap_slots=True" in open(native_infer.__file__).read()
 
 
 def test_past_rows_flag():
