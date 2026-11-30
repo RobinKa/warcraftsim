@@ -295,7 +295,9 @@ From [the weakness analysis](weakness-analysis-2026-11-28.md), one change a run 
 | soup-269line | the mean of 269's EMA and 271/272/273's 27M EMAs | not better: 1,916 ±20, h2h 0.396 against 269's EMA |
 | fortress probe | 269's EMA with fixed siege/tier-2 plans against its own undead | no cell +2 SE: siege +0.05..0.10 (1.4-1.5 SE), ~1 siege unit a game; the plan table not built |
 | `fgself-277` | from 269's EMA: early creep starts (people's minute 3-5 states, 6.3% of training games), `--econ-masks 32767` | level, not kept: 1,921 ±20, h2h 0.505; creeping unchanged |
-| `fgself-278` (running) | 269's EMA grown to 14 layers (depth: the one lever that lifted the line), `--econ-masks 32767` | burst-278 at 27M; watch GPU memory and SPS |
+| `fgself-278`-`280` | 269's EMA grown to 14 layers (depth: the one lever that lifted the line) | NaN in training at updates 1-3 (Adam carried or fresh, update compiled or eager); cause not found; the grow tool had also cut obs-full's input columns (fixed); `--nan-dump` built |
+| `fgself-281` | 269's EMA at 10 layers, `--econ-masks 32767` (the null fork, today's rules) | level: 1,908 ±20, h2h 0.513 |
+| `fgself-282` (running) | the wider network: 269's EMA with the feed-forward 768 -> 1,536 (OpenAI Five's surgery, the user's ask) | burst-282 at 27M; against 269's EMA and 281's |
 
 **A burst's masks apply to both sides** (loss analysis 2): a rule's own effect does not show head to head, only against the AI, by the same policy with and without it. The rating table pools a checkpoint's games across bursts with different masks.
 
