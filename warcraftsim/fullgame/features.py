@@ -745,7 +745,8 @@ NO_MANA_FUTILE = frozenset({852179})
 # orders the game refuses in the forms the policy sends them (FUTILE_MASK; scripts/order_probe.py --only smart,
 # docs/reference/engine-notes.md; bug finder 16): a right-click on a point by a unit (a building's sets its rally
 # point; 3.1 refused a game in fgself-284, 6.1 a human game, 5.2 an orc one: idle peasants and peons, 6,395 of the
-# sampled ones, none a building's), and the order 851973 in any form (in the vocabulary from the built-in AI's games,
+# sampled ones, none a building's or a hero's: a hero's is left as it was, the probe had a peasant and a footman), and
+# the order 851973 in any form (in the vocabulary from the built-in AI's games,
 # where units show it as their current order: refused on a point, a building, an own unit, and 6,247 sampled on units
 # of every kind in fgself-284's games, ~2.4 a game). Not sent (the right-click on a point: play.BCAgent._futile)
 REFUSED_ALWAYS = frozenset({851973})

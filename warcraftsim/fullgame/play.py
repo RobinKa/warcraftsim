@@ -1351,8 +1351,8 @@ class BCAgent:
             return True
         if oid in fx.REFUSED_ALWAYS:  # (features.REFUSED_ALWAYS: refused in every form)
             return True
-        if oid == fx.SMART and kind == fx.POINT and not int(row[fx.C_FLAGS]) & fx.STRUCTURE:  # (a building's: its rally)
-            return True
+        if oid == fx.SMART and kind == fx.POINT and not int(row[fx.C_FLAGS]) & (fx.STRUCTURE | fx.HERO):
+            return True  # (a building's sets its rally; a hero's: not among the refusals seen nor probed, left as it was)
         if oid == fx.MOVE and int(row[fx.C_FLAGS]) & fx.STRUCTURE:  # (a building's move: a rooted ancient's, which the
             # policy can't uproot (fullvocab's "uproot" left out); refused, 5.9 a night elf game in fgself-284's first
             # 4,198 training games, 88% of the 1,518 sampled move refusals a tree of life's or of ages'; bug finder 16)

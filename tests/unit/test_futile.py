@@ -157,8 +157,8 @@ def test_heal_and_recharge_not_on_own_units_at_full_health():
 def test_refused_spells_and_orders_not_sent():
     """Bug finder 16 (fgself-284's refusal contexts): a healing wave on a unit of the player's at full health, a mana
     burn on a unit without mana, a unit's right-click on a point, the order 851973 in any form and a building's move (a
-    rooted ancient's) are refused by the game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana, a building's right-click on a point
-    (its rally) and a right-click on a unit go out."""
+    rooted ancient's) are refused by the game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana,
+    a building's right-click on a point (its rally), a hero's (not seen refused) and a right-click on a unit go out."""
     extra = [[852501, fx.UNIT], [852179, fx.UNIT], [fx.SMART, fx.POINT], [851973, fx.UNIT], [851973, fx.POINT],
              [fx.SMART, fx.UNIT]]
     vocab = dict(VOCAB, types=VOCAB["types"] + [code(c) for c in ("Oshd", "Edem", "opeo", "Hamg", "hbar")],
@@ -184,6 +184,7 @@ def test_refused_spells_and_orders_not_sent():
     assert _send(bot, st, 31, burn, 41) == [TargetOrder(31, 852179, 41)]
     assert _send(bot, st, 20, smart_pt) == []  # (an acolyte's right-click on a point)
     assert _send(bot, st, 33, smart_pt) == [PointOrder(33, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
+    assert _send(bot, st, 31, smart_pt) == [PointOrder(31, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]  # (a hero's)
     assert _send(bot, st, 20, smart_unit, 2) == [TargetOrder(20, fx.SMART, 2)]
     assert _send(bot, st, 31, o73_unit, 40) == []
     assert _send(bot, st, 31, o73_pt) == []

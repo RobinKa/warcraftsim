@@ -382,9 +382,7 @@ def test_a_lone_hero_does_not_attack_into_a_strong_camp(masks):
     assert bot.hero_camp_masked == 4 and bot.hero_rule_counts()["hero_camp_masked"] == 4
     # a move or a right-click on the ground there is no attack; a point off the camp and the weak camp are no matter
     assert _send(bot, st, {HERO: (MOVE, CAMP_XY)}) == [PointOrder(HERO, MOVE_ID, *_point(bot, CAMP_XY))]
-    # (a unit's right-click on a point: refused by the game, with bit 64 not sent, features.REFUSED_ALWAYS' note)
-    sent = [] if fx.FUTILE_MASK else [PointOrder(HERO, fx.SMART, *_point(bot, CAMP_XY))]
-    assert _send(bot, st, {HERO: (SMART_POINT, CAMP_XY)}) == sent and bot.hero_camp_masked == 4
+    assert _send(bot, st, {HERO: (SMART_POINT, CAMP_XY)}) == [PointOrder(HERO, fx.SMART, *_point(bot, CAMP_XY))]
     off = (CAMP_XY[0] - 1000, CAMP_XY[1] - 600)
     assert _send(bot, st, {HERO: (ATTACK_POINT, off)}) == [PointOrder(HERO, ATTACK, *_point(bot, off))]
     assert _send(bot, st, {HERO: (ATTACK_UNIT, 200)}) == [TargetOrder(HERO, ATTACK, 200)]  # (a kobold: the hero 5x it)
@@ -592,8 +590,7 @@ def test_bit_16384_a_lone_hero_does_not_walk_or_shop_into_a_strong_camp(masks):
     assert _send(bot, st, {HERO: (ATTACK_POINT, CAMP_XY)}) == [] and bot.hero_camp_masked == 1
     off = (CAMP_XY[0] - 1000, CAMP_XY[1] - 600)
     assert _send(bot, st, {HERO: (MOVE, off)}) == [PointOrder(HERO, MOVE_ID, *_point(bot, off))]
-    sent = [] if fx.FUTILE_MASK else [PointOrder(HERO, fx.SMART, *_point(bot, WEAK_XY))]  # (bit 64: refused, not sent)
-    assert _send(bot, st, {HERO: (SMART_POINT, WEAK_XY)}) == sent and bot.hero_camp_masked_moves == 5
+    assert _send(bot, st, {HERO: (SMART_POINT, WEAK_XY)}) == [PointOrder(HERO, fx.SMART, *_point(bot, WEAK_XY))]
     assert _send(bot, st, {40: (MOVE, CAMP_XY)}) == [PointOrder(40, MOVE_ID, *_point(bot, CAMP_XY))]
     assert bot.hero_camp_masked_moves == 5 and bot.hero_camp_masked_buys == 2
 
