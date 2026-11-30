@@ -290,6 +290,14 @@ class Loop {
             auto pr = p.cast<py::tuple>();
             s.src.emplace_back(reinterpret_cast<const void*>(pr[0].cast<uintptr_t>()), pr[1].cast<size_t>());
         }
+        // (the snapshots whose weights Python has just let go, after the GPU's work so far (NativeServer._drop_stale):
+        // forgotten, so a game that asks for one again has it loaded anew instead of copied from freed memory. A slot
+        // that holds one keeps its own copy: no copy needed while it does)
+        if (t.size() > 2)
+            for (auto k : t[2].cast<py::list>()) {
+                auto gone = k.cast<std::string>();
+                if (gone != key) snapshots_.erase(gone);
+            }
         return &(snapshots_[key] = std::move(s));
     }
 
