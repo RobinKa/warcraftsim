@@ -3251,3 +3251,5 @@ Every policy sits ~90-140 lower under the rules. Within a rule set the policies 
 The archive (22:22-22:44): runs <=262's heavy files to the box, 3,209 files, 52.5 GB, checked (runs/archived-20261130-2222.txt); disk 102 GB free.
 
 **`fgself-286`** (23:40, code bcd4737): **14 layers again, clean**: 269's EMA grown with the fixed tool (the full 176-column entity input; 278-280 had 125 and ran into the 32-stream bug), at the stream fix, shared pools and the anchor memory fix; `--econ-masks 32767`, `--nan-dump 1`. Control: 269's EMA (and 285's).
+
+`fgself-286`'s first launch stopped at its start (23:45): 285's EMA (d 384) as an evaluation checkpoint has a wider memory than the run's 192 (`native_infer.check_memory_widths`, today's safety check). Relaunched (23:48, aadf175) with 269's EMA and the soup as evaluation checkpoints: graphs in 241 s, updates 1-6 finite (kl 0.0009-0.0018), 10.2 GB at 346 W. The 14-layer network trains now (the stream fix). Box pointed at aadf175; background budget makes burst-286 at 26.9M (evals 269's EMA, 281's EMA (the same recipe at 10 layers), the soup).
