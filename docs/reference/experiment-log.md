@@ -3243,3 +3243,5 @@ Every policy sits ~90-140 lower under the rules. Within a rule set the policies 
 `fgself-285` at 13.7M (20:45): clean; vs the AI back up (bins 0.95/0.86/0.96/1.00), race-balanced 0.902 ±0.035 (284); h2h vs 269's EMA 0.647 (34); SPS 2,118. RAM: 11 GB available (swap 6 of 8 GB used: idle pages out), no pressure.
 
 `fgself-285` at 19.3M (21:33): clean; vs the AI race-balanced 0.888 ±0.032 (421); h2h vs 269's EMA 0.621 (58; thirds 0.66/0.58/0.62); SPS 1,964; RAM 8 GB available.
+
+`fgself-285` at 24.6M (22:22): clean; vs the AI race-balanced 0.899 ±0.027 (535); h2h vs 269's EMA 0.548 (83; thirds 0.65/0.59/0.41); SPS 2,010. Disk 51 GB free (68 this afternoon): archiving fgself-<=262's heavy files to the box (52.5 GB; `archive_runs.py --upto 262 --go`; kept: the last checkpoints, every one named by a later run, the 60 top rated). The user's question on a late start's Archmage with two town portals: real, from the captured state (fgself-201's late states at 8.48 min hold that hero with two; 49 of 29,477 heroes there hold 2+), not a render or placement bug.
