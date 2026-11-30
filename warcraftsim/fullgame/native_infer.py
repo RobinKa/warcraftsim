@@ -22,7 +22,12 @@ from . import features as fx
 from .model import arch_key
 
 _EXT = None
-KEEP_VERSIONS = 40  # (publish_exploiter's `keep`: an exploiter's versions the files and the loop's copies keep)
+KEEP_VERSIONS = 40  # (publish_exploiter's `keep`: an exploiter's versions its files keep)
+# an exploiter's newest versions whose weights the loop keeps on the GPU (each the size of the network's weights: 34 MB at
+# fgself-284's 8.5M). Older ones are dropped there and told to the loop (it forgets them), and if a game still asks for
+# one, it is loaded again from its file (KEEP_VERSIONS of those). A version every ~75 s in fgself-284, its longest game
+# 7.4 minutes of wall time: 8 versions are ~10 minutes. (All 40 had been kept, ~1.4 GB of the GPU's.)
+KEEP_ON_GPU = 8
 
 
 def stale_versions(keys, run_dir: str | Path, keep: int = KEEP_VERSIONS) -> list[str]:
@@ -112,7 +117,8 @@ class NativeServer:
     """The server's setup in Python and its loop in C++ (start(), stop(), failed())."""
 
     def __init__(self, cfg: dict, conns: list, device, split=None):
-        from .selfplay import Inference, Nets, PastNet, SharedRows, infer_rows, precision_flags, warm_inference
+        from .selfplay import (Inference, Nets, PastNet, SharedRows, infer_rows, past_rows, precision_flags,
+                               warm_inference)
         assert cfg.get("shared_rows"), "--infer-native needs --infer-shm 1"
         self.cfg, self.conns, self.device = cfg, conns, device
         self.split = split  # (gpu_split.GpuSplit: the loop's streams in its part of the GPU)
@@ -129,12 +135,16 @@ class NativeServer:
         # weights copied into it at each call (autocast without its cache)
         prec = precision_flags(cfg.get("infer_precision"))
         self.shared = SharedRows(*cfg["shared_rows"])
+        # (--graph-pools 1: each network's graphs in one memory pool: the loop replays a network's calls on its group's
+        # stream, one after the other)
+        pools = int(cfg.get("graph_pools", 1))
         self.infer = Inference(self.nets, device, top, True, buckets=infer_rows(cfg.get("infer_rows"), top),
                                thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), fuse=fuse,
-                               generator=self.generator, capture_mode="thread_local", **prec)
-        self.past = Inference(self.nets, device, 16, True, buckets=(4, 16), thread=False,
+                               generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
+        prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
+        self.past = Inference(self.nets, device, prows[-1], True, buckets=prows, thread=False,
                               entities=tuple(cfg.get("infer_past_entities", (64,))), fuse=fuse,
-                              generator=self.generator, capture_mode="thread_local", **prec)
+                              generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
         self.swap = PastNet(device, slots=cfg.get("infer_past_slots", 1))
         t0 = time.time()
         league = Path(cfg["run_dir"]) / "league.json"
@@ -146,16 +156,29 @@ class NativeServer:
         # (paststack.PastStack), instead of --infer-past-slots' network copies with a call each
         self.stack = int(cfg.get("infer_past_stack", 0) or 0)
         self.stacks: dict[str, object] = {}  # architecture -> its PastStack
-        warm_inference(self.nets, self.infer, self.past, self.swap, keys, past_slots=not self.stack)
+        warm_inference(self.nets, self.infer, self.past, self.swap, keys, past_slots=not self.stack, cap_slots=True)
         if self.stack:
             self._warm_stacks(keys, prec, fuse)
         print(f"native inference: graphs captured in {time.time() - t0:.0f} s"
               + (f" ({len(self.stacks)} architectures' past snapshots in stacks of {self.stack})" if self.stack else ""),
               flush=True)
         self.arch_ids: dict[str, int] = {}
-        self.kept: dict[str, tuple] = {}  # past snapshots' weights the loop copies from (kept alive here)
+        self.kept: dict[str, tuple] = {}  # past snapshots' weights the loop copies from (kept alive here): (flat,
+        # buffers, architecture)
+        self.keep_gpu = KEEP_ON_GPU
         self.stats_path = Path(cfg["run_dir"]) / "inference.jsonl"
         self.loop = self._build()
+        # the league's snapshots packed now (the loop asks for each at its first call): the networks warm_inference
+        # loaded for them dropped, their weights kept once, as the flat the loop copies from (they had stayed loaded
+        # beside it: up to --max-past + 2 whole networks)
+        for key in dict.fromkeys(keys):
+            try:
+                self._pack(key)
+            except Exception as e:  # noqa: BLE001 (the loop's first call for it tries again, as before)
+                print(f"native inference: {key} not packed ahead ({type(e).__name__}: {e})", flush=True)
+        self.nets.snapshots.clear()
+        if torch.device(device).type == "cuda":
+            torch.cuda.empty_cache()  # (what loading them left cached)
 
     def _warm_stacks(self, keys: list, prec: dict, fuse: bool) -> None:
         """--infer-past-stack: a PastStack for each architecture among the current network and `keys` (their slots start
@@ -196,7 +219,8 @@ class NativeServer:
             a = self.arch_ids.setdefault(arch, len(self.arch_ids))
             dst = [(flat.data_ptr(), flat.numel() * flat.element_size())] + \
                   [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers]
-            k = loop.add_slot(a, 16, list(self.past.buckets), list(self.past.entities), dst, self._stream())
+            k = loop.add_slot(a, self.past.max_batch, list(self.past.buckets), list(self.past.entities), dst,
+                              self._stream())
             assert k == slot, (k, slot)
             pg = self.past._graphs[slot_net]
             for B in self.past.buckets:
@@ -224,20 +248,38 @@ class NativeServer:
         self.nets.reload()
         return int(self.nets.version)
 
-    def _snapshot(self, key: str):  # (from the loop's thread: a past snapshot it has not seen yet)
-        src = self.nets.get(key)
-        arch = arch_key(src.config)
-        from .selfplay import pack_flat
-        flat = pack_flat(src.parameters())  # (laid out as the slots' own: PastNet, flat_layout)
-        buffers = list(src.buffers())
-        torch.cuda.current_stream().synchronize()  # (made before the loop's streams copy from them)
-        self.kept[key] = (flat, buffers)
-        for k in stale_versions(list(self.kept), self.cfg["run_dir"]):  # (the exploiters' versions past the newest
-            del self.kept[k]                                             # 40: no game plays them now)
+    def _pack(self, key: str) -> tuple:
+        """A past snapshot's weights as the loop copies them into a slot (kept here): (flat, buffers, architecture).
+        The network loaded for it is not kept (Nets' cache of snapshots: popped), only its flat weights and buffers."""
+        if key not in self.kept:
+            src = self.nets.get(key)
+            from .selfplay import pack_flat
+            flat = pack_flat(src.parameters())  # (laid out as the slots' own: PastNet, flat_layout)
+            self.kept[key] = (flat, list(src.buffers()), arch_key(src.config))
+            self.nets.snapshots.pop(key, None)
+        return self.kept[key]
+
+    def _drop_stale(self, key: str) -> list[str]:
+        """The exploiters' versions past each one's newest KEEP_ON_GPU (not `key`) dropped from the GPU -> their keys,
+        for the loop to forget (a game that asks for one again: loaded anew, _snapshot). After the GPU's work so far:
+        a slot's copy from one may still be queued."""
+        stale = [k for k in stale_versions(list(self.kept), self.cfg["run_dir"], self.keep_gpu) if k != key]
+        if stale:
+            if torch.device(self.device).type == "cuda":
+                torch.cuda.synchronize(self.device)
+            for k in stale:
+                del self.kept[k]
+        return stale
+
+    def _snapshot(self, key: str):  # (from the loop's thread: a past snapshot it has not seen yet, or one it forgot)
+        flat, buffers, arch = self._pack(key)
+        forget = self._drop_stale(key)
+        if torch.device(self.device).type == "cuda":
+            torch.cuda.current_stream().synchronize()  # (made before the loop's streams copy from them)
         if arch not in self.arch_ids:
             raise RuntimeError(f"a past snapshot of an architecture without slots: {key}")
         return self.arch_ids[arch], [(flat.data_ptr(), flat.numel() * flat.element_size())] + \
-            [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers]
+            [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers], forget
 
     def _stats(self, s: dict) -> None:
         dt = max(s["dt"], 1e-9)

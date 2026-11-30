@@ -59,6 +59,8 @@ def main() -> int:
     ap.add_argument("--past-stack", type=int, default=0, help="selfplay --infer-past-stack: the past snapshots in this many "
                                                                "stacked slots, a round's calls of them one call")
     ap.add_argument("--past-stack-rows", default="", help="selfplay --infer-past-stack-rows")
+    ap.add_argument("--graph-pools", type=int, default=1, help="selfplay --graph-pools: 1, each network's graphs in one "
+                    "memory pool; 0, a pool per graph (as before)")
     ap.add_argument("--setup", action="store_true", help="the run's input settings first (scripts/bench_view.setup: a "
                                                           "recent run needs them)")
     a = ap.parse_args()
@@ -82,7 +84,7 @@ def main() -> int:
            "max_past": 32, "shared_rows": spec, "infer_fuse": 1, "infer_past_slots": 4, "infer_period": 0.004,
            "exploiter_share": 0, "infer_entities": [int(x) for x in a.entities.split(",")], "vocab": str(a.run / "vocab.json"),
            "infer_past_period": a.past_period_ms / 1000.0, "infer_precision": a.precision,
-           "infer_past_stack": a.past_stack, "infer_past_stack_rows": a.past_stack_rows,
+           "infer_past_stack": a.past_stack, "infer_past_stack_rows": a.past_stack_rows, "graph_pools": a.graph_pools,
            **({"infer_rows": [int(x) for x in a.rows.split(",") if x]} if a.rows else {}),
            "infer_past_entities": [int(x) for x in a.past_entities.split(",")]}
     split = None

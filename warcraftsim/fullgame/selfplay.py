@@ -181,6 +181,24 @@ def infer_rows(rows, top: int) -> tuple[int, ...]:
     return tuple(sorted((given or {b for b in INFER_ROWS if b <= top}) | {top}))
 
 
+PAST_ROWS = (4, 16)  # the rows a past snapshot's calls pad to (--infer-past-rows; a CUDA graph per entity count each)
+
+
+def past_rows(rows) -> tuple[int, ...]:
+    """--infer-past-rows: the row counts the past snapshots' calls pad to, sorted; the largest is also the most a call
+    takes (more rows: several calls). `rows`: the flag's text, a list, or empty (PAST_ROWS: 4 and 16). 99.7% of
+    fgself-284's past calls had at most 4 rows; with each slot's graphs in one memory pool (--graph-pools 1) that pool
+    holds its largest graph's peak, the 16 rows' one: --infer-past-rows 4 makes it the 4 rows' (a call of 5-16 rows
+    then two to four calls, each row's answer the same; only which random numbers sample it change, as with any
+    bucket)."""
+    if isinstance(rows, str):
+        rows = [int(x) for x in rows.split(",") if x.strip()]
+    given = {int(x) for x in rows or ()}
+    if any(b < 1 or b > 64 for b in given):
+        raise ValueError(f"--infer-past-rows {sorted(given)}: each from 1 to 64")
+    return tuple(sorted(given or PAST_ROWS))
+
+
 @contextlib.contextmanager
 def matmul_precision(tf32: bool):
     """float32 matrix multiplies on the TF32 tensor cores inside (--infer-precision tf32): the inference calls are
@@ -277,11 +295,13 @@ class Inference:
     def __init__(self, nets: Nets, device, max_batch: int, compile_: bool = True, buckets: tuple[int, ...] | None = None,
                  thread: bool = True, entities: tuple[int, ...] = (fx.MAX_ENT,), shared: "SharedRows | None" = None,
                  fuse: bool = False, bf16: bool = False, generator: torch.Generator | None = None,
-                 capture_mode: str = "global", guide: bool = False, tf32: bool = False, mixed: bool = False):
+                 capture_mode: str = "global", guide: bool = False, tf32: bool = False, mixed: bool = False,
+                 pools: int = 1):
         """`buckets`: the batch sizes its compiled calls pad to (the smallest that fits; default: just
         max_batch); `entities`: likewise the entity counts (a call padded 4 rows of ~47 entities to
         16 x 160: ~50 times the attention). `thread` False: no batching thread of its own (the
-        inference server calls _forward)."""
+        inference server calls _forward). `pools` (--graph-pools): 1, a network's graphs share one memory pool; 0, a
+        pool each (as before)."""
         self.nets, self.device, self.max_batch = nets, device, max_batch
         # guide: rows can carry a classifier-free guidance weight (model.act; --eval-guide): every call then runs the
         # network twice, so only the evaluation worker's (its games are all evaluation games)
@@ -324,6 +344,15 @@ class Inference:
         # split-K kernels that count in it: two at once and one waited forever, the GPU at 100%). One of its own
         # (own_stream): torch's pool gives its first stream again as its 33rd (capture_stream)
         self._capture = weakref.WeakKeyDictionary()
+        # net -> the memory pool all its graphs are captured into (pools 1, --graph-pools): a network's calls run one
+        # after the other on one stream (the C++ loop's group stream, launch_round's per network or slot, this object's
+        # thread), so its graphs' intermediates can share memory, as the learner's update graphs of every width do.
+        # A pool of its own for each graph (pools 0, as before) kept each shape's peak for good: ~30 graphs of the
+        # current network and 6 a past snapshot slot (30 slots in a three-architecture league), each at least a 2 MiB
+        # and a 20 MiB segment of the caching allocator. Captured on the network's one capture stream, as sharing
+        # needs (the allocator reuses a pool's blocks only on the stream they were made on)
+        self.pools = int(pools)
+        self._pools = weakref.WeakKeyDictionary()
         self.q: queue.Queue = queue.Queue()
         if thread:
             threading.Thread(target=self._run, daemon=True).start()
@@ -395,6 +424,16 @@ class Inference:
             stream = self._capture[net] = own_stream(self.device)
         return stream
 
+    def graph_pool(self, net: FullGameNet):
+        """The memory pool `net`'s graphs are captured into: one for all of them (pools 1), else None (a pool each, as
+        torch.cuda.graph makes without one)."""
+        if not self.pools:
+            return None
+        pool = self._pools.get(net)
+        if pool is None:
+            pool = self._pools[net] = torch.cuda.graph_pool_handle()
+        return pool
+
     def _graph(self, net: FullGameNet, host: torch.Tensor) -> tuple:
         """The call's CUDA graph at the host batch's shape: (its input, the graph, its output). The
         graph reads the network's weights where they are: new ones copied into them are used."""
@@ -415,7 +454,8 @@ class Inference:
                 graph = torch.cuda.CUDAGraph()
                 if self.generator is not None:
                     graph.register_generator_state(self.generator)
-                with torch.cuda.graph(graph, stream=stream, capture_error_mode=self.capture_mode):
+                with torch.cuda.graph(graph, pool=self.graph_pool(net), stream=stream,
+                                      capture_error_mode=self.capture_mode):
                     out = fn(x)
             per[host.shape] = (x, graph, out)
         return per[host.shape]
@@ -763,7 +803,7 @@ def launch_round(groups: dict, nets: Nets, infer: Inference, past: Inference, sw
     calls, used, taken = [], [], set()
     for key, items in groups.items():
         live_key = key in LIVE
-        fwd, size = (infer, top) if live_key else (past, 16)
+        fwd, size = (infer, top) if live_key else (past, past.max_batch)
         slot = 0 if live_key else swap.slot(key, taken)
         taken |= set() if live_key else {slot}
         st = None
@@ -789,7 +829,7 @@ def launch_round(groups: dict, nets: Nets, infer: Inference, past: Inference, sw
 
 
 def warm_inference(nets: Nets, infer: Inference, past: Inference, swap: PastNet, keys: list[str],
-                   past_slots: bool = True) -> None:
+                   past_slots: bool = True, cap_slots: bool = False) -> None:
     """Capture every shape's graph now (the current network's; each past snapshot slot's, for each
     architecture among `keys`): an inference thread next to the learner must not capture later. `past_slots` False
     (--infer-past-stack: the past snapshots' stacks capture their own, NativeServer): the current network's alone."""
@@ -798,24 +838,39 @@ def warm_inference(nets: Nets, infer: Inference, past: Inference, swap: PastNet,
                 "cur": np.zeros(n, np.int64), "glob": np.zeros(G, np.float32), "avail": None, "h": None}
     net = nets.current
     G = net.config["G"]
-    for B in infer.buckets:
-        for E in infer.entities:
+    # (the largest shapes first: a network's graphs share one memory pool (Inference.graph_pool), and a capture reuses
+    # the blocks the ones before it freed; smallest first, each larger one would add segments of its own)
+    for B in reversed(infer.buckets):
+        for E in reversed(infer.entities):
             infer.begin(0)
             infer._launch(net, [dummy(E, G)] * B)
             infer.wait()
     archs: dict[str, FullGameNet] = {}
-    for key in [None, *keys] if past_slots else ():
+    members: dict[str, int] = {}  # (each architecture's snapshots among `keys`)
+    for key in [None, *dict.fromkeys(keys)] if past_slots else ():
         src = net if key is None else nets.get(key)
         archs.setdefault(arch_key(src.config), src)
-    for src in archs.values():
-        for k in range(swap.slots):
+        if key is not None:
+            members[arch_key(src.config)] = members.get(arch_key(src.config), 0) + 1
+    mine = arch_key(net.config)
+    for arch, src in archs.items():
+        # (cap_slots, the C++ loop's, whose slots are an architecture's own: an older architecture than the current
+        # network's has the snapshots listed now, a round never holds more of them than that, so no more slots than
+        # snapshots (each slot a network copy, its graphs and their pool). The current one's: --infer-past-slots, its
+        # new snapshots and exploiter versions come and go. The Python server's slot numbers are shared by the
+        # architectures (PastNet.slot): all of them warmed, as before)
+        slots = swap.slots if arch == mine or not cap_slots else min(swap.slots, max(1, members.get(arch, 0)))
+        for k in range(slots):
             slot_net = swap.get(f"warm:{id(src)}", src, k)
-            for B in past.buckets:
-                for E in past.entities:
+            for B in reversed(past.buckets):
+                for E in reversed(past.entities):
                     past.begin(0)
                     past._launch(slot_net, [dummy(E, src.config["G"])] * B)
                     past.wait()
             swap.holding.pop(k, None)  # (nothing real in it yet)
+    archs.clear()
+    if torch.device(infer.device).type == "cuda":  # (the warm-up calls' blocks, cached on each network's capture
+        torch.cuda.empty_cache()  # stream, which runs nothing more: back to the GPU)
 
 
 def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> None:
@@ -869,10 +924,12 @@ def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> Non
     prec = precision_flags(cfg.get("infer_precision"))  # (--infer-precision)
     infer = Inference(nets, device, top, cfg["compile"], buckets=infer_rows(cfg.get("infer_rows"), top),
                       thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), shared=shared, fuse=fuse,
-                      generator=generator, capture_mode=mode, **prec)
-    past = Inference(nets, device, 16, cfg["compile"], buckets=(4, 16), thread=False,
+                      generator=generator, capture_mode=mode, pools=int(cfg.get("graph_pools", 1)), **prec)
+    prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
+    past = Inference(nets, device, prows[-1], cfg["compile"], buckets=prows, thread=False,
                      entities=tuple(cfg.get("infer_past_entities", (64,))),
-                     shared=shared, fuse=fuse, generator=generator, capture_mode=mode, **prec)  # past snapshots: few calls
+                     shared=shared, fuse=fuse, generator=generator, capture_mode=mode,  # past snapshots: few calls
+                     pools=int(cfg.get("graph_pools", 1)), **prec)
     swap = PastNet(device, slots=cfg.get("infer_past_slots", 1))
     streams = {} if cfg.get("infer_streams", 0) else None
     if in_thread and device.type == "cuda" and cfg.get("compile", True):
@@ -5010,7 +5067,11 @@ class GraphedUpdate:
     kernels). The same losses as ppo_update: padding steps and entities are masked out (only dropout
     draws other numbers). Needs a network with memory (sequences), CUDA, and Adam(capturable=True)."""
 
-    def __init__(self, net: FullGameNet, ref: FullGameNet | None, opt, args, device):
+    def __init__(self, net: FullGameNet, ref: FullGameNet | None, opt, args, device, share: "GraphedUpdate | None" = None):
+        """`share` (--graph-pools 1): another updater whose memory pool and capture stream this one's graphs use (the
+        exploiters' updaters the main one's): their replays are serialized, all from the learner's thread on its
+        stream, so one graph's intermediates may lie where another's were. Each with its own (as before) the exploiter's
+        first capture needed a second full set of the widest minibatch's activations (fgself-284's OOMs)."""
         self.net, self.ref, self.opt, self.args, self.device = net, ref, opt, args, device
         self.graphs: dict[tuple, tuple] = {}
         # --learner-intake: Intake.fill, called in the update's pauses instead of sleeping (idle_waits: and while it
@@ -5019,9 +5080,13 @@ class GraphedUpdate:
         self.idle_waits = False
         self._done_event = None
         cuda = device.type == "cuda"  # (on the CPU only _backward and _step are of use: tests)
-        self.pool = torch.cuda.graph_pool_handle() if cuda else None
+        self.share = share
+        self.pools = int(getattr(args, "graph_pools", 1) or 0)
+        self.pool = share.pool if share is not None else torch.cuda.graph_pool_handle() if cuda else None
         self.mgraphs: dict[tuple, tuple] = {}  # (the noise measurement's: GraphedUpdate.measure)
-        self.mpool = torch.cuda.graph_pool_handle() if cuda else None
+        # (--graph-pools 1: the update's pool too. Its gradients, kept by its graphs, stay put; what else it holds is
+        # a replay's own, read before any other graph runs: measure reads each replay's gradients at once)
+        self.mpool = self.pool if self.pools else torch.cuda.graph_pool_handle() if cuda else None
         self._own: torch.cuda.Stream | None = None  # (its graphs' capture stream: capture_stream)
         self.widths = update_widths(getattr(args, "update_widths", ""))  # (--update-widths)
         self.mean = torch.zeros((), device=device)
@@ -5166,7 +5231,11 @@ class GraphedUpdate:
         capture stream and the warm-ups' torch.cuda.Stream() came from torch's pool: with the native inference loop's 31
         capture streams in the process (three architectures' past snapshot slots) the update's graphs were captured on
         the current network's stream, sharing its cuBLAS workspace, and replayed beside its calls (fgself-282 deadlocked
-        in its first update; 278-280 went NaN)."""
+        in its first update; 278-280 went NaN). With `share`: the shared updater's (a pool's blocks are reused only on
+        the stream they were made on; the graphs then share its cuBLAS workspace too, safe as they never run side by
+        side), and its warm-ups reuse the blocks the other's warm-ups left cached on that stream."""
+        if self.share is not None:
+            return self.share.capture_stream()
         if self._own is None:
             self._own = own_stream(self.device)
         return self._own
@@ -6751,6 +6820,11 @@ def main(argv: list[str] | None = None) -> int:
                     "separated, each a CUDA graph per shape (up to 160 always; empty: 32,48,64,96,128,160)")
     ap.add_argument("--cuda-graphs", type=int, default=1, help="the update's minibatch steps as CUDA graphs (GraphedUpdate; "
                                                              "networks with memory)")
+    ap.add_argument("--graph-pools", type=int, default=1, help="1: CUDA graphs that never run side by side share one "
+                    "memory pool: each inference network's shapes (the current network's and each past snapshot slot's), "
+                    "and the learner's update with its exploiters' updates and the noise measurement (captured on one "
+                    "stream). 0: a pool per inference graph and per updater, as before (fgself-284: 15.6 of 23.6 GB in "
+                    "private pools)")
     ap.add_argument("--nan-dump", type=int, default=0, help="1: an update whose losses or gradient norm come out "
                     "non-finite stops the run, saving the batch and the state it started from (the network's, Adam's, the "
                     "anchor's) to nan-dump.pt in the run's folder, for scripts/nan_replay.py (the CPU, minibatch by "
@@ -6776,6 +6850,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--infer-entities", default="48,96", help="the entity counts the current network's calls are "
                                                                "padded to (each a CUDA graph per batch bucket; up to 160 always)")
     ap.add_argument("--infer-past-entities", default="64", help="the same for the past snapshots' calls")
+    ap.add_argument("--infer-past-rows", default="", help="the row counts the past snapshots' calls are padded to, comma-"
+                    "separated, the largest the most a call takes (empty: 4,16). 4: no 16-row graphs, whose peak had set "
+                    "each slot's memory pool (--graph-pools 1) for 0.3%% of the past calls (fgself-284)")
     ap.add_argument("--infer-rows", default="", help="the row counts the current network's calls are padded to, comma-"
                     "separated (each a CUDA graph per entity count; 64 always; empty: 8,24,64). A row's answer does not "
                     "depend on the others: finer steps pad less, at the cost of more graphs at the start")
@@ -7453,9 +7530,11 @@ def main(argv: list[str] | None = None) -> int:
            "map_geometry": [fx.STARTS, fx.BIN_RANGE], "map_bounds": list(fx.MAP_BOUNDS) if fx.MAP_BOUNDS else None,
            "infer_entities": [int(x) for x in args.infer_entities.split(",")],
            "infer_past_entities": [int(x) for x in args.infer_past_entities.split(",")],
+           "infer_past_rows": list(past_rows(args.infer_past_rows)),
            "infer_rows": list(infer_rows(args.infer_rows, 64)), "infer_precision": args.infer_precision,
            "infer_past_slots": args.infer_past_slots, "infer_past_period": args.infer_past_period_ms / 1000.0,
            "infer_past_stack": args.infer_past_stack, "infer_past_stack_rows": args.infer_past_stack_rows,
+           "graph_pools": args.graph_pools,
            "game_nice": args.game_nice, "pairs": args.pairs,
            "exploiter_share": args.exploiter_share, "float_penalty": args.float_penalty,
            "infer_period": args.infer_period_ms / 1000.0,
@@ -7557,9 +7636,12 @@ def main(argv: list[str] | None = None) -> int:
                        parent=(args.runs / args.league_from / "noise_scale.json") if args.league_from else None)
     # the exploiter's updates as CUDA graphs too (eager, an update of 4,096 steps took the learner ~3-5 s
     # every ~15 s: a quarter of its time)
-    x_updater = GraphedUpdate(xnet, ref, xopt, args, device) if graphed and xnet is not None else None
+    # (--graph-pools 1: in the main update's memory pool and on its capture stream; their replays are the learner's
+    # thread's, one after the other)
+    shared = updater if args.graph_pools else None
+    x_updater = GraphedUpdate(xnet, ref, xopt, args, device, share=shared) if graphed and xnet is not None else None
     if lxs is not None and graphed:  # (one set of graphs for all the league exploiters)
-        lxs.updater = GraphedUpdate(lxs.slot, ref, lxs.opt, args, device)
+        lxs.updater = GraphedUpdate(lxs.slot, ref, lxs.opt, args, device, share=shared)
     lx_rng = random.Random(f"{args.seed}/league-exploiters")  # (their restarts' draws)
     if args.bc_data:  # demonstrations for the auxiliary cloning loss, encoded by loader workers, epoch after epoch
         from .bc import Steps, as_is
