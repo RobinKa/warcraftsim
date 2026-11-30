@@ -1394,3 +1394,16 @@ def test_curriculum_below_zero_taxes_the_learner():
     assert curriculum_tax(-0.27, {"curriculum_below": "ai"}, 1) == {"tax": -0.27}
     assert curriculum_tax(-0.27, {"curriculum_below": "learner"}, 1) == {"tax": 0.27, "tax_side": 1}
     assert curriculum_tax(0.3, {"curriculum_below": "learner"}, 0) == {"tax": 0.3}     # (above 0: the AI's)
+
+
+def test_anchor_seq_drops_a_wider_memory_state():
+    """selfplay.anchor_seq: an anchor's memory starts from the trajectory's h0 only when it is as wide; a d-384 network
+    over a d-192 anchor (fgself-285) has the anchor's memory start from zero; no memory: None."""
+    import torch
+    from types import SimpleNamespace as NS
+    from warcraftsim.fullgame.selfplay import anchor_seq
+    h0, starts = torch.zeros(4, 384), torch.zeros(4, 8, dtype=torch.bool)
+    assert anchor_seq(NS(memory=True, d=384), (4, 8, h0, starts))[2] is h0
+    assert anchor_seq(NS(memory=True, d=192), (4, 8, h0, starts)) == (4, 8, None, starts)
+    assert anchor_seq(NS(memory=False, d=192), (4, 8, h0, starts)) is None
+    assert anchor_seq(NS(memory=True, d=192), None) is None

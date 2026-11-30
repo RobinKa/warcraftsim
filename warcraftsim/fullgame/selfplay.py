@@ -4760,6 +4760,19 @@ def anchor_units(ent, own):
     return own * w
 
 
+def anchor_seq(ref, seq):
+    """An anchor's memory sequence for evaluate: the trajectory's (B, T, h0, starts), its h0 (the current network's memory
+    state at the sequence's start) only when the anchor's memory is as wide; a wider network over a d-192 anchor
+    (fgself-285, d 384: the update failed on a 192 x 384 broadcast) has the anchor's memory start each sequence from
+    zero instead. None for an anchor without memory."""
+    if seq is None or not getattr(ref, "memory", False):
+        return None
+    B, T, h0, starts = seq
+    if h0 is not None and h0.shape[-1] != ref.d:
+        h0 = None
+    return (B, T, h0, starts)
+
+
 def second_anchor_kl(ev: dict, b: dict, own, n_units, seq, args):
     """--ref2: the KL term towards the second anchor (--ref2-kl-mode), per unit summed over the units as the first
     anchor's; None without one."""
@@ -4768,7 +4781,7 @@ def second_anchor_kl(ev: dict, b: dict, own, n_units, seq, args):
     r2 = ANCHOR2[0]
     with torch.no_grad():
         ev2 = evaluate(r2, b["ent"], b["type"], b["cur"], b["mask"], b["glob"], b["n_own"], b["order"], b["tgt"], b["bx"],
-                       b["by"], b.get("avail"), seq=seq if r2.memory else None)
+                       b["by"], b.get("avail"), seq=anchor_seq(r2, seq))
     return (anchor_kl(ev, ev2, args.ref2_kl_mode) * own).sum() / n_units
 
 
@@ -4873,7 +4886,7 @@ def ppo_update(net: FullGameNet, ref: FullGameNet | None, opt, steps: list[dict]
                 with torch.no_grad():
                     ev_ref = evaluate(ref, mb["ent"], mb["type"], mb["cur"], mb["mask"], mb["glob"], mb["n_own"],
                                       mb["order"], mb["tgt"], mb["bx"], mb["by"], mb["avail"],
-                                      seq=seq if ref.memory else None)
+                                      seq=anchor_seq(ref, seq))
                 kl = anchor_kl(ev, ev_ref, getattr(args, "ref_kl_mode", "reverse"))
                 ref_kl = (kl * anchor_units(mb["ent"], own)).sum() / n_units  # (--ref-kl-units)
                 # also while the value warms up: it shares the network's trunk, so training it alone
@@ -5177,7 +5190,7 @@ class GraphedUpdate:
             if ref is not None and args.ref_kl > 0:
                 with torch.no_grad():
                     ev_ref = evaluate(ref, s["ent"], s["type"], s["cur"], s["mask"], s["glob"], s["n_own"],
-                                      s["order"], s["tgt"], s["bx"], s["by"], s.get("avail"), seq=seq if ref.memory else None)
+                                      s["order"], s["tgt"], s["bx"], s["by"], s.get("avail"), seq=anchor_seq(ref, seq))
                 ref_kl = (anchor_kl(ev, ev_ref, getattr(args, "ref_kl_mode", "reverse"))
                           * anchor_units(s["ent"], own)).sum() / n_units  # (--ref-kl-units)
                 loss = loss + args.ref_kl * ref_kl
