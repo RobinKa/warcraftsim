@@ -130,6 +130,7 @@ def test_heal_and_recharge_not_on_own_units_at_full_health():
                  orders=VOCAB["orders"] + [[852063, fx.UNIT], [852157, fx.UNIT]])
     from warcraftsim.fullgame.play import BCAgent
     priest, well = _unit(30, 0, -1500, 0, "hmpr"), _unit(33, 0, -1400, 0, "emow", fx.STRUCTURE)
+    priest[fx.C_MANA], priest[fx.C_MAXMANA] = 100, 200  # (the mana for its heal: features.mana_short)
     full, hurt = _unit(31, 0, -1500, 100, "hfoo"), _unit(32, 0, -1500, 200, "hfoo", hp=200)
     caster = _unit(34, 0, -1500, 300, "hmpr")
     caster[fx.C_MANA], caster[fx.C_MAXMANA] = 100, 200
@@ -193,6 +194,40 @@ def test_refused_spells_and_orders_not_sent():
     assert _send(bot, st, 31, burn, 40) == [TargetOrder(31, 852179, 40)]
     assert _send(bot, st, 20, smart_pt) == [PointOrder(20, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
     assert _send(bot, st, 31, o73_unit, 40) == [TargetOrder(31, 851973, 40)]
+
+
+def test_unit_spell_without_its_mana_not_sent(monkeypatch):
+    """A unit's (no hero's) spell of the older vocabulary costing more mana than the unit has: refused by the game, not
+    sent (bug finder 16: --valid-mask checked a unit ability's mana only for --full-vocab's added orders). The cost is
+    the game's (fullvocab.entry, per giver type); a hero's spells are --valid-mask's (by slot, level and cooldown)."""
+    from warcraftsim.fullgame import fullvocab
+    costs = {852063: ("ability", {"hmpr": 5.0}), 852164: ("ability", {"edoc": 100.0}),
+             852066: ("toggle", {"hmpr": 35.0})}  # (heal, roar; a toggle's left alone)
+    monkeypatch.setattr(fullvocab, "entry", lambda o, k: SimpleNamespace(what=costs[o][0], mana=costs[o][1])
+                        if o in costs else None)
+    monkeypatch.setattr(fx, "_UNIT_MANA", {})
+    vocab = dict(VOCAB, types=VOCAB["types"] + [code("hmpr"), code("edoc")],
+                 orders=VOCAB["orders"] + [[852063, fx.UNIT], [852164, fx.IMMEDIATE], [852066, fx.UNIT]])
+    heal, roar, fire = range(len(VOCAB["orders"]) + 1, len(VOCAB["orders"]) + 4)
+    from warcraftsim.fullgame.play import BCAgent
+    dry, wet = _unit(30, 0, -1500, 0, "hmpr"), _unit(31, 0, -1500, 50, "hmpr")
+    dry[fx.C_MANA], dry[fx.C_MAXMANA], wet[fx.C_MANA], wet[fx.C_MAXMANA] = 4, 200, 5, 200
+    druid = _unit(33, 0, -1400, 0, "edoc")
+    druid[fx.C_MANA], druid[fx.C_MAXMANA] = 99, 200
+    hurt = _unit(32, 0, -1500, 200, "hfoo", hp=200)
+    bot = BCAgent(None, vocab, 0, None)
+    bot.enc = fx.Encoder(vocab, np.zeros((len(vocab["orders"]) + 1, 3), np.int64))
+    bot.view = bot.enc.view(0, 1.0, [0, 3])
+    bot.trees, bot.building_since, bot.t = {}, {}, 0
+    bot.me = np.asarray([0, 0, 500, 500, 5, 30, 0])
+    st = bot.view.step(_base(5, [dry, wet, hurt, druid]), bot.me, np.zeros((0, 5), np.int64), 0)
+    assert _send(bot, st, 30, heal, 32) == []  # (4 mana of 5)
+    assert _send(bot, st, 31, heal, 32) == [TargetOrder(31, 852063, 32)]
+    assert _send(bot, st, 33, roar) == []
+    assert _send(bot, st, 30, fire, 32) == [TargetOrder(30, 852066, 32)]  # (not a spell's entry: not checked)
+    assert bot.futile_orders == 2
+    fx.set_econ_masks(0)
+    assert _send(bot, st, 30, heal, 32) == [TargetOrder(30, 852063, 32)]  # (bit 64 off: as before)
 
 
 def test_burrowed_fiend_takes_only_unburrow():

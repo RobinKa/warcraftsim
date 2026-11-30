@@ -1347,6 +1347,8 @@ class BCAgent:
             return True
         if oid in fx.NO_MANA_FUTILE and kind == fx.UNIT and 0 <= k < len(sel) and sel[k][fx.C_MAXMANA] <= 0:
             return True  # (features.NO_MANA_FUTILE: nothing to burn)
+        if kind != fx.SKILL and oid < TYPE_CODE and fx.mana_short(row, oid, kind):  # (a unit's spell without its mana)
+            return True
         if oid in fx.FUTILE_SPELLS and kind == fx.UNIT:
             return not (0 <= k < len(sel) and k != i and bool(fx.spell_targets(oid, sel[k:k + 1], self.player)[0]))
         if oid in fx.FULL_HEALTH_FUTILE and kind == fx.UNIT and 0 <= k < len(sel):  # (a heal on one of its own at full

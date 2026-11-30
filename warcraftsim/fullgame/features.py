@@ -749,6 +749,32 @@ NO_MANA_FUTILE = frozenset({852179})
 # where units show it as their current order: refused on a point, a building, an own unit, and 6,247 sampled on units
 # of every kind in fgself-284's games, ~2.4 a game). Not sent (the right-click on a point: play.BCAgent._futile)
 REFUSED_ALWAYS = frozenset({851973})
+# (order id, kind) -> {unit type id: the mana its ability costs} for the units' (not heroes') spells (mana_short)
+_UNIT_MANA: dict[tuple[int, int], dict[int, float]] = {}
+
+
+def mana_short(row, oid: int, kind: int) -> bool:
+    """FUTILE_MASK (play.BCAgent._futile; bug finder 16): whether unit row `row`, a unit of the player's but no hero, has
+    less mana than order `oid`'s ability costs it (fullvocab.entry: the game's AbilityData, a unit ability's one level),
+    which the game refuses. --valid-mask checks a unit ability's mana only for --full-vocab's added orders (fullvocab.
+    valid_needs; a hero's every spell by its slot, level and cooldown): the older vocabulary's unit spells went out with
+    none: a priest's heal (5 mana; 1 s cooldown, not known here) refused 4.3 a human game in fgself-284, 95% of the
+    5,294 sampled ones on a hurt unit of its own (its autocast, on from the start, spends the mana); a druid of the claw's
+    roar (100) 6.2 a night elf game; a banshee's curse, a druid of the talon's faerie fire. False when not known."""
+    if int(row[C_FLAGS]) & HERO:
+        return False
+    got = _UNIT_MANA.get((oid, kind))
+    if got is None:
+        got = {}
+        try:  # (the game's tables: a cache file; none on a machine without it, then nothing is checked)
+            e = _mod("fullvocab").entry(oid, kind)
+            if e is not None and e.what in ("spell", "ability"):
+                got = {int.from_bytes(t.encode("latin-1"), "big"): float(m) for t, m in e.mana.items() if m > 0}
+        except Exception:  # noqa: BLE001
+            got = {}
+        _UNIT_MANA[(oid, kind)] = got
+    need = got.get(int(row[C_TYPE]))
+    return need is not None and row[C_MANA] < need
 SPELL_IMMUNE = tuple(int.from_bytes(c.encode(), "big") for c in ("edry", "hspt", "efdr", "ubsp"))
 MINE_WORKERS, MINE_NEAR = 5, 350.0  # (a haunted or entangled mine's workers at most; how near they work it)
 MINE_FULL_STEPS = 60  # (a mine that refused a harvest: full for 30 s)
