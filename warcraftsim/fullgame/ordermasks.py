@@ -116,8 +116,33 @@ def _abilities_by_order() -> dict[str, list[str]]:
     return out
 
 
+@lru_cache(1)
+def _players_abilities() -> dict[str, frozenset]:
+    """Order string -> the abilities with it that a unit giving it in a player's game has (fullvocab.merged's givers:
+    the four races' units and heroes, the tavern's, the hired; their UnitAbilities' lists)."""
+    from . import fullvocab
+    units = fullvocab.tables()["units"]
+    givers: dict[str, set] = {}
+    for e in fullvocab.merged().values():
+        givers.setdefault(e.name, set()).update(e.givers)
+    out = {}
+    for name, codes in _abilities_by_order().items():
+        have = set()
+        for u in givers.get(name, ()):
+            r = units.get(u) or {}
+            have |= set(r.get("abil") or ()) | set(r.get("hero_abil") or ())
+        out[name] = frozenset(a for a in codes if a in have)
+    return out
+
+
 def order_rule(name: str) -> int:
-    """An order string's rule: the entities every ability cast with it refuses (bits AND-ed: 0 when one takes any)."""
+    """An order string's rule: the entities every ability cast with it refuses (bits AND-ed: 0 when one takes any), of
+    the abilities a unit giving it in a player's game has (_players_abilities; all of them when none is known). The
+    creeps' had counted too: a creep's ability sharing the mountain king's "thunderbolt" (ACcb, 'structure' in its
+    targs) left storm bolt's pointer on buildings and machines, which the game refuses (AHtb: organic, no structure):
+    in fgself-284's training games 1.2 refused storm bolts a human game, 54% of the 1,685 sampled ones on a building,
+    8% on a machine (meat wagons, glaive throwers, catapults; bug finder 16). Likewise death coil on an ancient,
+    shadow strike, charm and cyclone on a machine, slow on one's own, anti-magic shell on another player's."""
     if not name or name in SKIP_NAMES:
         return 0
     from . import fullvocab
@@ -125,6 +150,7 @@ def order_rule(name: str) -> int:
     codes = _abilities_by_order().get(name, ())
     if not codes:
         return 0
+    codes = _players_abilities().get(name) or codes
     r = -1
     for a in codes:
         r &= targs_rule(abil.get(a, {}).get("targs", ""))

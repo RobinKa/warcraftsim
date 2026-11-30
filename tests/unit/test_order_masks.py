@@ -61,8 +61,13 @@ def test_targs_rules():
     assert om.targs_rule("air,ground,ward") & om.GROUND == 0  # (a ward is a ground unit to the features)
     assert om.targs_rule("dead") == om.ALIVE | om.UNSEEN  # (raise dead: corpses only)
     assert om.targs_rule("_") == om.targs_rule("") == om.targs_rule("none") == 0
-    # (the abilities sharing an order: an entity refused only when all of them refuse it)
-    assert om.order_rule("thunderbolt") & om.STRUCT == 0 and om.order_rule("thunderbolt") & om.OWN
+    # (the abilities sharing an order that the players' units have: an entity refused only when all of them refuse it;
+    # a creep's ability with the order counts not: the mountain king's storm bolt takes no building, no machine, bug
+    # finder 16, where the creeps' ACcb had let both through)
+    bolt = om.order_rule("thunderbolt")
+    assert bolt & om.STRUCT and bolt & om.MECH and bolt & om.OWN and not bolt & om.HERO
+    assert "ACcb" in om._abilities_by_order()["thunderbolt"] and "ACcb" not in om._players_abilities()["thunderbolt"]
+    assert om.order_rule("deathcoil") & om.ANCIENT  # (the knight's AUdc: nonancient)
 
 
 def test_rules_only_for_spells_cast_on_a_unit():
@@ -112,7 +117,7 @@ def test_pointer_takes_what_the_spell_takes():
     # frost nova (the lich): the grunt, the peon in the mine (the game takes it: scripts/order_masks_probe.py), the
     # gryphon rider, the creep; not itself, its own, a building, a machine
     assert ok[0].tolist() == [False, False, False, True, True, False, True, True]
-    assert ok[1].tolist() == [False, False, False, True, True, True, True, True]  # (storm bolt: machines too)
+    assert ok[1].tolist() == [False, False, False, True, True, False, True, True]  # (storm bolt: no machine either)
     assert ok[2].all()  # (attack: no rule)
     u = torch.randn(1, E, 32)
     ptr, _, _ = net.target_logits(torch.zeros(1, 32), u, mask, order, ent, typ)
@@ -141,7 +146,8 @@ def test_the_order_only_with_a_target_in_view():
     mine = ENTS[:3] + (("ocat", 1, 0),)  # (the lich, its own, and an enemy catapult: a machine)
     ent, typ, mask = _ents(mine)
     lg = net.order_logits(torch.zeros(1, 32), torch.zeros(1, 4, 32), typ, torch.tensor([3]), ent=ent, emask=mask)
-    assert lg[0, 0, NOVA] < -1e8 and lg[0, 0, BOLT] > -1e8 and lg[0, 0, HEAL] > -1e8
+    # (storm bolt neither: a machine, bug finder 16; heal on the own ghoul)
+    assert lg[0, 0, NOVA] < -1e8 and lg[0, 0, BOLT] < -1e8 and lg[0, 0, HEAL] > -1e8
     # (and a unit given it all the same, a label: its pointer as without the rule, no -1e9 everywhere)
     ok = net.pointer_ok(ent, typ, mask, torch.tensor([[NOVA, 0, 0]]))
     assert ok[0, 0].all()
