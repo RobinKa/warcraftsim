@@ -125,8 +125,8 @@ def test_warm_inference_captures_the_largest_shapes_first(monkeypatch):
     past = Inference(None, cpu, 16, compile_=False, thread=False, buckets=(4, 16), entities=(48, 96))
     swap = PastNet(cpu, slots=2)
     current, other = small_net(0), small_net(1, layers=2)
-    nets = types.SimpleNamespace(current=current, get=lambda key: {"a": other}[key])
-    warm_inference(nets, infer, past, swap, ["a"])
+    nets = types.SimpleNamespace(current=current, get=lambda key: {"a": other, "b": other}[key])
+    warm_inference(nets, infer, past, swap, ["a", "b"])
     live = [(B, E) for mine, _, B, E in launched if mine]
     assert live == [(B, E) for B in (64, 16, 8) for E in (fx.MAX_ENT, 96, 48, 32)]
     slots = [(n, B, E) for mine, n, B, E in launched if not mine]
@@ -135,6 +135,39 @@ def test_warm_inference_captures_the_largest_shapes_first(monkeypatch):
     assert len(groups) == 2 * 2  # (two architectures, two slots each)
     for g in groups:
         assert len({n for n, _, _ in g}) == 1 and [(B, E) for _, B, E in g] == per_slot
+
+
+def test_an_older_architecture_gets_no_more_slots_than_its_snapshots(monkeypatch):
+    """A round never holds more snapshots of an architecture than the league lists (an older one's are fixed: the run's
+    own snapshots and exploiter versions are the current network's): min(--infer-past-slots, its snapshots), a key
+    listed twice (a league member that is also an evaluation checkpoint) counted once; the current network's
+    architecture all its slots (none of its snapshots listed yet)."""
+    cpu = torch.device("cpu")
+    monkeypatch.setattr(Inference, "_launch", lambda self, net, sts: None)
+    infer = Inference(None, cpu, 8, compile_=False, thread=False, buckets=(8,), entities=(32,))
+    past = Inference(None, cpu, 4, compile_=False, thread=False, buckets=(4,), entities=(32,))
+    swap = PastNet(cpu, slots=10)
+    current, five, ten = small_net(0), small_net(1, layers=2), small_net(2, layers=3)
+    table = {"five-a": five, "five-b": five, "ten-a": ten}
+    nets = types.SimpleNamespace(current=current, get=lambda key: table[key])
+    warm_inference(nets, infer, past, swap, ["five-a", "five-b", "ten-a", "five-a"])
+    per_arch = {}
+    for arch, slot in swap.hosts:
+        per_arch.setdefault(arch, []).append(slot)
+    assert {a: sorted(v) for a, v in per_arch.items()} == {arch_key(current.config): list(range(10)),
+                                                          arch_key(five.config): [0, 1], arch_key(ten.config): [0]}
+
+
+def test_past_rows_flag():
+    """--infer-past-rows: empty, as before (4, 16); its largest the most rows a call takes."""
+    assert selfplay.past_rows("") == (4, 16) == selfplay.past_rows(None)
+    assert selfplay.past_rows("4") == (4,) and selfplay.past_rows([16, 2, 4]) == (2, 4, 16)
+    with pytest.raises(ValueError):
+        selfplay.past_rows("0,4")
+    src = open(selfplay.__file__).read()
+    assert "(past, past.max_batch)" in src  # (launch_round cuts a snapshot's rows by the largest)
+    nsrc = open(native_infer.__file__).read()
+    assert "loop.add_slot(a, self.past.max_batch," in nsrc and "buckets=prows" in nsrc
 
 
 # ---- the learner's updates --------------------------------------------------------------------------------------------

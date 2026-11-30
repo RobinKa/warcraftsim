@@ -117,7 +117,8 @@ class NativeServer:
     """The server's setup in Python and its loop in C++ (start(), stop(), failed())."""
 
     def __init__(self, cfg: dict, conns: list, device, split=None):
-        from .selfplay import Inference, Nets, PastNet, SharedRows, infer_rows, precision_flags, warm_inference
+        from .selfplay import (Inference, Nets, PastNet, SharedRows, infer_rows, past_rows, precision_flags,
+                               warm_inference)
         assert cfg.get("shared_rows"), "--infer-native needs --infer-shm 1"
         self.cfg, self.conns, self.device = cfg, conns, device
         self.split = split  # (gpu_split.GpuSplit: the loop's streams in its part of the GPU)
@@ -140,7 +141,8 @@ class NativeServer:
         self.infer = Inference(self.nets, device, top, True, buckets=infer_rows(cfg.get("infer_rows"), top),
                                thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), fuse=fuse,
                                generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
-        self.past = Inference(self.nets, device, 16, True, buckets=(4, 16), thread=False,
+        prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
+        self.past = Inference(self.nets, device, prows[-1], True, buckets=prows, thread=False,
                               entities=tuple(cfg.get("infer_past_entities", (64,))), fuse=fuse,
                               generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
         self.swap = PastNet(device, slots=cfg.get("infer_past_slots", 1))
@@ -217,7 +219,8 @@ class NativeServer:
             a = self.arch_ids.setdefault(arch, len(self.arch_ids))
             dst = [(flat.data_ptr(), flat.numel() * flat.element_size())] + \
                   [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers]
-            k = loop.add_slot(a, 16, list(self.past.buckets), list(self.past.entities), dst, self._stream())
+            k = loop.add_slot(a, self.past.max_batch, list(self.past.buckets), list(self.past.entities), dst,
+                              self._stream())
             assert k == slot, (k, slot)
             pg = self.past._graphs[slot_net]
             for B in self.past.buckets:

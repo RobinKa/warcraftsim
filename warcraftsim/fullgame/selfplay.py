@@ -181,6 +181,24 @@ def infer_rows(rows, top: int) -> tuple[int, ...]:
     return tuple(sorted((given or {b for b in INFER_ROWS if b <= top}) | {top}))
 
 
+PAST_ROWS = (4, 16)  # the rows a past snapshot's calls pad to (--infer-past-rows; a CUDA graph per entity count each)
+
+
+def past_rows(rows) -> tuple[int, ...]:
+    """--infer-past-rows: the row counts the past snapshots' calls pad to, sorted; the largest is also the most a call
+    takes (more rows: several calls). `rows`: the flag's text, a list, or empty (PAST_ROWS: 4 and 16). 99.7% of
+    fgself-284's past calls had at most 4 rows; with each slot's graphs in one memory pool (--graph-pools 1) that pool
+    holds its largest graph's peak, the 16 rows' one: --infer-past-rows 4 makes it the 4 rows' (a call of 5-16 rows
+    then two to four calls, each row's answer the same; only which random numbers sample it change, as with any
+    bucket)."""
+    if isinstance(rows, str):
+        rows = [int(x) for x in rows.split(",") if x.strip()]
+    given = {int(x) for x in rows or ()}
+    if any(b < 1 or b > 64 for b in given):
+        raise ValueError(f"--infer-past-rows {sorted(given)}: each from 1 to 64")
+    return tuple(sorted(given or PAST_ROWS))
+
+
 @contextlib.contextmanager
 def matmul_precision(tf32: bool):
     """float32 matrix multiplies on the TF32 tensor cores inside (--infer-precision tf32): the inference calls are
@@ -785,7 +803,7 @@ def launch_round(groups: dict, nets: Nets, infer: Inference, past: Inference, sw
     calls, used, taken = [], [], set()
     for key, items in groups.items():
         live_key = key in LIVE
-        fwd, size = (infer, top) if live_key else (past, 16)
+        fwd, size = (infer, top) if live_key else (past, past.max_batch)
         slot = 0 if live_key else swap.slot(key, taken)
         taken |= set() if live_key else {slot}
         st = None
@@ -828,11 +846,19 @@ def warm_inference(nets: Nets, infer: Inference, past: Inference, swap: PastNet,
             infer._launch(net, [dummy(E, G)] * B)
             infer.wait()
     archs: dict[str, FullGameNet] = {}
-    for key in [None, *keys] if past_slots else ():
+    members: dict[str, int] = {}  # (each architecture's snapshots among `keys`)
+    for key in [None, *dict.fromkeys(keys)] if past_slots else ():
         src = net if key is None else nets.get(key)
         archs.setdefault(arch_key(src.config), src)
-    for src in archs.values():
-        for k in range(swap.slots):
+        if key is not None:
+            members[arch_key(src.config)] = members.get(arch_key(src.config), 0) + 1
+    mine = arch_key(net.config)
+    for arch, src in archs.items():
+        # (an older architecture than the current network's: its snapshots are those listed now, a round never holds
+        # more of them than that, so no more slots than snapshots (each slot a network copy, its graphs and their
+        # pool). The current one's: --infer-past-slots, its new snapshots and exploiter versions come and go)
+        slots = swap.slots if arch == mine else min(swap.slots, max(1, members.get(arch, 0)))
+        for k in range(slots):
             slot_net = swap.get(f"warm:{id(src)}", src, k)
             for B in reversed(past.buckets):
                 for E in reversed(past.entities):
@@ -897,7 +923,8 @@ def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> Non
     infer = Inference(nets, device, top, cfg["compile"], buckets=infer_rows(cfg.get("infer_rows"), top),
                       thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), shared=shared, fuse=fuse,
                       generator=generator, capture_mode=mode, pools=int(cfg.get("graph_pools", 1)), **prec)
-    past = Inference(nets, device, 16, cfg["compile"], buckets=(4, 16), thread=False,
+    prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
+    past = Inference(nets, device, prows[-1], cfg["compile"], buckets=prows, thread=False,
                      entities=tuple(cfg.get("infer_past_entities", (64,))),
                      shared=shared, fuse=fuse, generator=generator, capture_mode=mode,  # past snapshots: few calls
                      pools=int(cfg.get("graph_pools", 1)), **prec)
@@ -6821,6 +6848,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--infer-entities", default="48,96", help="the entity counts the current network's calls are "
                                                                "padded to (each a CUDA graph per batch bucket; up to 160 always)")
     ap.add_argument("--infer-past-entities", default="64", help="the same for the past snapshots' calls")
+    ap.add_argument("--infer-past-rows", default="", help="the row counts the past snapshots' calls are padded to, comma-"
+                    "separated, the largest the most a call takes (empty: 4,16). 4: no 16-row graphs, whose peak had set "
+                    "each slot's memory pool (--graph-pools 1) for 0.3%% of the past calls (fgself-284)")
     ap.add_argument("--infer-rows", default="", help="the row counts the current network's calls are padded to, comma-"
                     "separated (each a CUDA graph per entity count; 64 always; empty: 8,24,64). A row's answer does not "
                     "depend on the others: finer steps pad less, at the cost of more graphs at the start")
@@ -7498,6 +7528,7 @@ def main(argv: list[str] | None = None) -> int:
            "map_geometry": [fx.STARTS, fx.BIN_RANGE], "map_bounds": list(fx.MAP_BOUNDS) if fx.MAP_BOUNDS else None,
            "infer_entities": [int(x) for x in args.infer_entities.split(",")],
            "infer_past_entities": [int(x) for x in args.infer_past_entities.split(",")],
+           "infer_past_rows": list(past_rows(args.infer_past_rows)),
            "infer_rows": list(infer_rows(args.infer_rows, 64)), "infer_precision": args.infer_precision,
            "infer_past_slots": args.infer_past_slots, "infer_past_period": args.infer_past_period_ms / 1000.0,
            "infer_past_stack": args.infer_past_stack, "infer_past_stack_rows": args.infer_past_stack_rows,
