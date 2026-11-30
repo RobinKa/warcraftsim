@@ -731,8 +731,24 @@ SPELL_CASTERS = {DEATH_COIL: int.from_bytes(b"Udea", "big"), HOLY_LIGHT: int.fro
 # heals the game refuses on a unit of the player's at full health (FUTILE_MASK: play.BCAgent._futile; bug finder 14):
 # a priest's heal, 852063 (23 refused a human game in fgself-272's last 2,000 training games, 53% of the sampled ones
 # on a unit at full health), a moon well's recharge, 852157 (24 a night elf game, 62% on full health: archers and wisps,
-# no mana to give; the recharge gives mana too, so only with the mana full or none). Order id -> whether mana counts
-FULL_HEALTH_FUTILE = {852063: False, 852157: True}
+# no mana to give; the recharge gives mana too, so only with the mana full or none), a shadow hunter's healing wave,
+# 852501 (bug finder 16: 9.1 refused an orc game in fgself-284's first 3,507 training games, 93% of the 3,103 sampled
+# ones on a unit of its own at full health, two thirds of them on the shadow hunter itself). Order id -> whether mana
+# counts
+FULL_HEALTH_FUTILE = {852063: False, 852157: True, 852501: False}
+# spells the game refuses on a unit with no mana to take (FUTILE_MASK: play.BCAgent._futile; bug finder 16): a demon
+# hunter's mana burn, 852179 (11.1 refused a night elf game in fgself-284's first 3,507 training games, 65% of the 7,703
+# sent; 99% of the 2,666 sampled refusals on a unit type without mana: peons 2,821, grunts, footmen, headhunters,
+# archers, peasants, wisps, ghouls, militia; 29 on heroes, refused for the hunter's own mana or cooldown). Not sent at a
+# unit whose maximum mana is 0 (the harness reads every unit's mana, the enemy's too: the spell lesson's targets)
+NO_MANA_FUTILE = frozenset({852179})
+# orders the game refuses in the forms the policy sends them (FUTILE_MASK; scripts/order_probe.py --only smart,
+# docs/reference/engine-notes.md; bug finder 16): a right-click on a point by a unit (a building's sets its rally
+# point; 3.1 refused a game in fgself-284, 6.1 a human game, 5.2 an orc one: idle peasants and peons, 6,395 of the
+# sampled ones, none a building's), and the order 851973 in any form (in the vocabulary from the built-in AI's games,
+# where units show it as their current order: refused on a point, a building, an own unit, and 6,247 sampled on units
+# of every kind in fgself-284's games, ~2.4 a game). Not sent (the right-click on a point: play.BCAgent._futile)
+REFUSED_ALWAYS = frozenset({851973})
 SPELL_IMMUNE = tuple(int.from_bytes(c.encode(), "big") for c in ("edry", "hspt", "efdr", "ubsp"))
 MINE_WORKERS, MINE_NEAR = 5, 350.0  # (a haunted or entangled mine's workers at most; how near they work it)
 MINE_FULL_STEPS = 60  # (a mine that refused a harvest: full for 30 s)

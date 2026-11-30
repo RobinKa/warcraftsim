@@ -153,6 +153,46 @@ def test_heal_and_recharge_not_on_own_units_at_full_health():
     assert _send(bot, st, 30, heal, 31) == [TargetOrder(30, 852063, 31)]  # (bit 64 off: as before)
 
 
+def test_refused_spells_and_orders_not_sent():
+    """Bug finder 16 (fgself-284's refusal contexts): a healing wave on a unit of the player's at full health, a mana
+    burn on a unit without mana, a unit's right-click on a point and the order 851973 in any form are refused by the
+    game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana, a building's right-click on a point
+    (its rally) and a right-click on a unit go out."""
+    extra = [[852501, fx.UNIT], [852179, fx.UNIT], [fx.SMART, fx.POINT], [851973, fx.UNIT], [851973, fx.POINT],
+             [fx.SMART, fx.UNIT]]
+    vocab = dict(VOCAB, types=VOCAB["types"] + [code(c) for c in ("Oshd", "Edem", "opeo", "Hamg", "hbar")],
+                 orders=VOCAB["orders"] + extra)
+    wave, burn, smart_pt, o73_unit, o73_pt, smart_unit = range(len(VOCAB["orders"]) + 1, len(VOCAB["orders"]) + 7)
+    from warcraftsim.fullgame.play import BCAgent
+    sh = _unit(30, 0, -1500, 0, "Oshd", fx.HERO)  # (at full health)
+    dh = _unit(31, 0, -1500, 100, "Edem", fx.HERO)
+    hurt = _unit(32, 0, -1500, 200, "hfoo", hp=200)
+    barracks = _unit(33, 0, -1800, 0, "hbar", fx.STRUCTURE)
+    peon = _unit(40, 1, -1200, 0, "opeo", fx.WORKER, vis=3)  # (no mana)
+    mage = _unit(41, 1, -1200, 100, "Hamg", fx.HERO, vis=3)
+    mage[fx.C_MANA], mage[fx.C_MAXMANA] = 150, 285
+    bot = BCAgent(None, vocab, 0, None)
+    bot.enc = fx.Encoder(vocab, np.zeros((len(vocab["orders"]) + 1, 3), np.int64))
+    bot.view = bot.enc.view(0, 1.0, [1, 3])
+    bot.trees, bot.building_since, bot.t = {}, {}, 0
+    bot.me = np.asarray([0, 0, 500, 500, 5, 30, 0])
+    st = bot.view.step(_base(5, [sh, dh, hurt, barracks, peon, mage]), bot.me, np.zeros((0, 5), np.int64), 0)
+    assert _send(bot, st, 30, wave, 30) == []  # (itself at full health)
+    assert _send(bot, st, 30, wave, 32) == [TargetOrder(30, 852501, 32)]
+    assert _send(bot, st, 31, burn, 40) == []  # (a peon: no mana to burn)
+    assert _send(bot, st, 31, burn, 41) == [TargetOrder(31, 852179, 41)]
+    assert _send(bot, st, 20, smart_pt) == []  # (an acolyte's right-click on a point)
+    assert _send(bot, st, 33, smart_pt) == [PointOrder(33, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
+    assert _send(bot, st, 20, smart_unit, 2) == [TargetOrder(20, fx.SMART, 2)]
+    assert _send(bot, st, 31, o73_unit, 40) == []
+    assert _send(bot, st, 31, o73_pt) == []
+    assert bot.futile_orders == 5
+    fx.set_econ_masks(0)  # (bit 64 off: as before)
+    assert _send(bot, st, 31, burn, 40) == [TargetOrder(31, 852179, 40)]
+    assert _send(bot, st, 20, smart_pt) == [PointOrder(20, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
+    assert _send(bot, st, 31, o73_unit, 40) == [TargetOrder(31, 851973, 40)]
+
+
 def test_burrowed_fiend_takes_only_unburrow():
     rows = _base(5, [_unit(50, 0, -1500, 0, "ucrm"), _unit(51, 0, -1500, 100, "ucry")])
     bot, st = _bot(rows)

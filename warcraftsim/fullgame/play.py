@@ -1324,9 +1324,10 @@ class BCAgent:
         """--econ-masks bit 64 (features.FUTILE_MASK): unit row i's order one the game refuses (tested in real games,
         scripts/undead_probe.py): a burrowed crypt fiend's or a stone gargoyle's order but its way back, that way back on
         the unmorphed form; Death Coil or Holy Light on a unit that can't take it (features.spell_targets: own full
-        health, the caster itself, an enemy of the kind it heals); a priest's heal or a moon well's recharge on a unit
-        of its own at full health (features.FULL_HEALTH_FUTILE; the recharge with its mana full too); an item slot's
-        immediate use that its item can't
+        health, the caster itself, an enemy of the kind it heals); a priest's heal, a moon well's recharge or a healing
+        wave on a unit of its own at full health (features.FULL_HEALTH_FUTILE; the recharge with its mana full too); mana
+        burn on a unit without mana (features.NO_MANA_FUTILE); a unit's right-click on a point and the order 851973
+        (features.REFUSED_ALWAYS); an item slot's immediate use that its item can't
         make (features.item_use_now: none, passive, or one that needs a target; the others go out as the item's use).
         (A harvest at a full mine: _mine.)"""
         row = sel[i]
@@ -1336,6 +1337,12 @@ class BCAgent:
             return not (kind == fx.IMMEDIATE and oid == back)
         if kind == fx.IMMEDIATE and UNMORPHED.get(typ) == oid:
             return True
+        if oid in fx.REFUSED_ALWAYS:  # (features.REFUSED_ALWAYS: refused in every form)
+            return True
+        if oid == fx.SMART and kind == fx.POINT and not int(row[fx.C_FLAGS]) & fx.STRUCTURE:  # (a building's: its rally)
+            return True
+        if oid in fx.NO_MANA_FUTILE and kind == fx.UNIT and 0 <= k < len(sel) and sel[k][fx.C_MAXMANA] <= 0:
+            return True  # (features.NO_MANA_FUTILE: nothing to burn)
         if oid in fx.FUTILE_SPELLS and kind == fx.UNIT:
             return not (0 <= k < len(sel) and k != i and bool(fx.spell_targets(oid, sel[k:k + 1], self.player)[0]))
         if oid in fx.FULL_HEALTH_FUTILE and kind == fx.UNIT and 0 <= k < len(sel):  # (a heal on one of its own at full
