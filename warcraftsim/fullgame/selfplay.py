@@ -4569,6 +4569,17 @@ def nan_start(net: FullGameNet, opt) -> tuple:
     return {k: v.detach().clone() for k, v in net.state_dict().items()}, adam_snapshot(opt)
 
 
+@torch.no_grad()
+def nan_restore(net: FullGameNet, opt, start: tuple) -> None:
+    """--nan-dump: the network and Adam back to nan_start's state (a parameter without a state then: none again, not the
+    update's NaN moments), so the stop's checkpoint and Adam file are the last finite ones, a resume's start."""
+    net.load_state_dict(start[0])
+    adam_restore(opt, start[1])
+    for q, saved in zip([q for g in opt.param_groups for q in g["params"]], start[1]):
+        if not saved:
+            opt.state.pop(q, None)
+
+
 def non_finite(stats: dict) -> list[str]:
     """An update's losses and gradient norm that came out NaN or infinite."""
     return [k for k, v in stats.items()
@@ -7679,8 +7690,9 @@ def main(argv: list[str] | None = None) -> int:
             if nan_from is not None and non_finite(stats):  # (before the act average and the games take the weights)
                 dump = save_nan_dump(run_dir / "nan-dump.pt", nan_from, net, ref, vocab, args, batch_chunks, warmup,
                                      update, stats)
-                raise SystemExit(f"--nan-dump: update {update + 1} went non-finite ({', '.join(non_finite(stats))}); its "
-                                 f"batch and the state it started from: {dump} (scripts/nan_replay.py)")
+                nan_restore(net, opt, nan_from)  # (the stop's checkpoint: the last finite state, a resume's start)
+                raise RuntimeError(f"--nan-dump: update {update + 1} went non-finite ({', '.join(non_finite(stats))}); "
+                                   f"its batch and the state it started from: {dump} (scripts/nan_replay.py)")
             if ema is not None:  # --ref-ema: the anchor a step towards the updated policy (outside the graphs)
                 ema.step()
                 stats.update(ema.distances())

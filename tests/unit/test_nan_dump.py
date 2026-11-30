@@ -126,3 +126,22 @@ def test_ratio_overflow_in_the_warm_up_is_named(tmp_path, fx_state):
     assert got["numbers"]["logp"][0] == 0  # (every number finite: the batch itself looks clean)
     assert got["bad_at_start"] and got["first_bad_step"] is not None
     assert got["describe"]["log-ratio largest"] > 88.7 and not got["describe"]["outputs not finite"]
+
+
+def test_restore_puts_back_the_last_finite_state():
+    """After a NaN update the network and Adam go back to the update's start (a weight that had no Adam state: none
+    again), so the stop's checkpoint and Adam file are finite, a resume's start."""
+    torch.manual_seed(0)
+    net = FullGameNet(n_types=20, n_cur=10, n_orders=30, G=30, d=32, layers=1, memory=True)
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3, eps=1e-5)
+    net.value_head[-1].bias.sum().backward()
+    opt.step()  # (the value head's last bias has a state, the rest none)
+    start = sp.nan_start(net, opt)
+    for p in net.parameters():
+        p.grad = torch.full_like(p, float("nan"))
+    opt.step()
+    assert not torch.isfinite(net.value_head[-1].bias).all() and len(opt.state) == len(list(net.parameters()))
+    sp.nan_restore(net, opt, start)
+    assert all(torch.equal(v, start[0][k]) for k, v in net.state_dict().items())
+    assert list(opt.state) == [net.value_head[-1].bias]
+    assert all(torch.isfinite(v).all() for v in opt.state[net.value_head[-1].bias].values() if torch.is_tensor(v))
