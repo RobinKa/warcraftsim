@@ -3245,3 +3245,9 @@ Every policy sits ~90-140 lower under the rules. Within a rule set the policies 
 `fgself-285` at 19.3M (21:33): clean; vs the AI race-balanced 0.888 ±0.032 (421); h2h vs 269's EMA 0.621 (58; thirds 0.66/0.58/0.62); SPS 1,964; RAM 8 GB available.
 
 `fgself-285` at 24.6M (22:22): clean; vs the AI race-balanced 0.899 ±0.027 (535); h2h vs 269's EMA 0.548 (83; thirds 0.65/0.59/0.41); SPS 2,010. Disk 51 GB free (68 this afternoon): archiving fgself-<=262's heavy files to the box (52.5 GB; `archive_runs.py --upto 262 --go`; kept: the last checkpoints, every one named by a later run, the 60 top rated). The user's question on a late start's Archmage with two town portals: real, from the captured state (fgself-201's late states at 8.48 min hold that hero with two; 49 of 29,477 heroes there hold 2+), not a render or placement bug.
+
+**burst-285** (22:45-23:35, 648 games): `fgself-285`'s EMA at 27M (the model widened to d 384, 15M weights) **1,900 ±21**, its 17-27M average 1,896 ±38; 269's EMA 1,926 ±8, 284's 1,897 ±16, the soup 1,880 ±6. Head to head 285's EMA 0.513 ±0.108 against 269's (78), 0.525 against 284's. **Level**. By rule set (r32767): 285 1,887 ±22, 284 1,883 ±18, 281 1,884 ±19, 269's EMA 1,904 ±14: **every 27M fork from 269's EMA sits at the same level whatever its size** (d 192 ff 768, ff 1,536, d 384). Width does not lift the plateau at 27M.
+
+The archive (22:22-22:44): runs <=262's heavy files to the box, 3,209 files, 52.5 GB, checked (runs/archived-20261130-2222.txt); disk 102 GB free.
+
+**`fgself-286`** (23:40, code bcd4737): **14 layers again, clean**: 269's EMA grown with the fixed tool (the full 176-column entity input; 278-280 had 125 and ran into the 32-stream bug), at the stream fix, shared pools and the anchor memory fix; `--econ-masks 32767`, `--nan-dump 1`. Control: 269's EMA (and 285's).
