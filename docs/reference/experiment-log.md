@@ -3239,3 +3239,5 @@ Every policy sits ~90-140 lower under the rules. Within a rule set the policies 
 `fgself-285` at 2.4M (19:08): clean (no OOM, NaN or error since the relaunch), GPU 15.7 GB at 348 W, SPS 2,309 (2.7x the weights: ~-25% against the 10-layer d-192 runs), kl 0.0015 / clipfrac 0.010 (a little above the d-192 runs'), vs the AI 0.934 (72). Disk 61 GB free.
 
 `fgself-285` at 8.3M (19:57): clean; the exploiter's updates run in the main update's pool (no OOM: 16.0 GB); SPS 1,901; vs the AI 0.872 (207), race-balanced 0.889 ±0.045 (by 15-min bins 0.96/0.94/0.84/0.82/0.75: sliding, few games; watch); h2h vs 269's EMA 0.696 (23). RAM: 4 GB available, 3 GB swap used (the learner 7.8 GB RSS with the 15M-weight network and its snapshots): watch (the 2026-10-27 OOM kill).
+
+`fgself-285` at 13.7M (20:45): clean; vs the AI back up (bins 0.95/0.86/0.96/1.00), race-balanced 0.902 ±0.035 (284); h2h vs 269's EMA 0.647 (34); SPS 2,118. RAM: 11 GB available (swap 6 of 8 GB used: idle pages out), no pressure.
