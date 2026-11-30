@@ -160,7 +160,7 @@ def d_maps(d: int, D: int, heads: int, heads_new: int) -> dict:
     m, k = D // d, heads_new // heads
     if D % d or D <= d:
         raise ValueError(f"--d {D}: an integer multiple of d = {d} (a LayerNorm over uneven copies changes the statistics)")
-    if heads_new % heads or m % k:
+    if heads_new < heads or heads_new % heads or m % k:
         raise ValueError(f"--heads {heads_new}: a multiple k of {heads} with k dividing {m} (each new head one old head's copy)")
     dh, dh_new = d // heads, D // heads_new
     i = torch.arange(D)

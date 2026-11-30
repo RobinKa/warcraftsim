@@ -158,6 +158,8 @@ def test_heads_alone_or_uneven_width_is_refused():
     with pytest.raises(ValueError):
         gm.d_maps(16, 32, 2, 8)  # (k = 4 does not divide m = 2)
     with pytest.raises(ValueError):
+        gm.d_maps(16, 32, 2, 1)  # (fewer heads: a head wider than any old one)
+    with pytest.raises(ValueError):
         gm.widen_ff(trained(), 64)  # (no wider)
 
 
