@@ -247,6 +247,11 @@ class Loop {
         const int E = s.E, W = s.W;
         const int a_ent = 0, a_glob = E * F, a_typ = a_glob + G, a_cur = a_typ + E, a_mask = a_cur + E, a_own = a_mask + E,
                   a_avail = a_own + 1, a_h = a_avail + NO;
+        // the call's memory width: its own network's d (the rest of its row), not the run's network's, whose d the rows
+        // hold (hw). A past snapshot's may be narrower: with the run's d, a d = 192 league under a network widened to
+        // d = 384 (scripts/grow_model.py --d) had 192 floats written past each of its rows, into the next row's
+        // entities or past the buffer. Wider than the rows' it is not (NativeServer refuses it): its tail zeros here
+        const int dm = W - a_h;
         for (size_t i = 0; i < items.size(); i++) {
             const Item& it = items[i];
             float* r = hin + i * W;
@@ -266,7 +271,11 @@ class Loop {
             std::fill(r + a_mask + n, r + a_mask + E, 0.0f);
             r[a_own] = std::min(n_own_rows[row], float(O_max));
             std::memcpy(r + a_avail, avail + row * NO, sizeof(float) * NO);
-            if (d) std::memcpy(r + a_h, h + row * hw, sizeof(float) * d);
+            if (dm > 0) {
+                const int k = std::min(dm, hw);
+                std::memcpy(r + a_h, h + row * hw, sizeof(float) * k);
+                std::fill(r + a_h + k, r + a_h + dm, 0.0f);
+            }
         }
     }
 
@@ -342,11 +351,14 @@ class Loop {
         st_gpu[p.learner_busy] += gpu / 1000.0;
         for (auto& c : p.calls) {
             const int cols = c.shape->cols, O = std::min(O_max, c.shape->E);
-            const int width = d ? cols - 5 * O - 2 : 0;
+            // (the answer's memory: the call's own width, at most the rows' (hw): a wider one had been copied past the
+            // row's end, into the next row's answer)
+            const int width = d ? std::max(0, std::min(cols - 5 * O - 2, hw)) : 0;
+            const int keep = std::min(cols, 5 * O + 2 + width);
             for (size_t i = 0; i < c.items.size(); i++) {
                 const Item& it = c.items[i];
                 const size_t at = c.pos.empty() ? i : size_t(c.pos[i]);
-                std::memcpy(out + size_t(it.row) * out_w, c.hout + at * cols, sizeof(float) * cols);
+                std::memcpy(out + size_t(it.row) * out_w, c.hout + at * cols, sizeof(float) * keep);
                 it.request->answers[it.k] = {c.version, O, width};
                 it.request->left--;  // (here, not at the launch: an earlier round's completion must not answer a
             }                        // request whose held row is on the GPU in a later one)

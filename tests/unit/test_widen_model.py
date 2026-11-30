@@ -237,3 +237,24 @@ def test_widened_networks_in_past_slots_beside_the_old_one():
             assert all(np.array_equal(a[x], b[x]) for x in ("order", "tgt", "bx", "by")), k
             assert abs(a["value"] - b["value"]) < 1e-6 and a["h"].shape == (nets[k].config["d"],)
     assert len({arch for arch, _ in swap.hosts}) == 4
+
+
+def test_native_loop_rows_carry_each_calls_own_memory_width():
+    """The C++ loop's gather and answers (csrc/infer_loop.cpp) take a call's memory width from its row width less the
+    inputs before it (NativeServer._width): a narrower past snapshot's own d, not the run's network's (with that, a
+    d = 192 league under a network widened to d = 384 had 192 floats written past each of its rows)."""
+    from warcraftsim.fullgame.native_infer import NativeServer, memory_width
+    net = trained()
+    for other in (net, gm.widen_d(net, 32), gm.widen_ff(net, 96), FullGameNet(**{**net.config, "memory": False})):
+        for E in (8, 24):
+            before_h = E * (fx.F + 3) + other.config["G"] + 1 + other.config["n_orders"]  # (the loop's a_h)
+            assert NativeServer._width(None, other, E) - before_h == memory_width(other.config)
+
+
+def test_native_server_refuses_a_wider_memory_snapshot():
+    from warcraftsim.fullgame.native_infer import check_memory_widths
+    narrow, wide = trained(), gm.widen_d(trained(), 32)
+    check_memory_widths(wide.config, [narrow.config, wide.config])  # (a widened run over its old league: fine)
+    with pytest.raises(RuntimeError, match="wider memory"):
+        check_memory_widths(narrow.config, [narrow.config, wide.config])  # (the rows hold 16: the tail would be lost)
+    check_memory_widths({**narrow.config, "memory": False}, [wide.config])  # (no memory in the rows: zeros, as ever)
