@@ -830,12 +830,24 @@ class BCAgent:
             p = partner.get(int(row[fx.C_TYPE]))
             if p is None:
                 return False
-            if p == fv.GOLD_MINE:  # (a gold mine, any: the pointed one, else the nearest)
+            ok = None
+            if p == fv.GOLD_MINE:  # (a tree's entangle: a gold mine the macro's _entangle would take, the pointed one,
+                # else the nearest: within ENTANGLE_NEAR of the tree, none entangled within 300 of it, not hidden. Any
+                # mine had been taken: in fgself-284's night elf games 4,380 entangles were sent and 102 taken (7.2
+                # refused a game); 23% of the 2,627 sampled refusals at the hidden gold mine under an entangled or
+                # haunted one (flags 18), the main tree's nearest, the rest at other mines anywhere on the map. A tree
+                # that takes one far off uproots and walks to it (ENTANGLE: tested at 840), leaving its base; bug
+                # finder 16)
                 rows = getattr(self, "rows", sel)
-                cand = rows[(rows[:, fx.C_TYPE] == p) & (rows[:, fx.C_FLAGS] & fx.DEAD == 0)]
+                fl = rows[:, fx.C_FLAGS]
+                cand = rows[(rows[:, fx.C_TYPE] == p) & (fl & (fx.DEAD | HIDDEN) == 0)]
+                held = rows[(rows[:, fx.C_TYPE] == EGOL) & (fl & fx.DEAD == 0)]
+                ok = np.hypot(cand[:, fx.C_X] - row[fx.C_X], cand[:, fx.C_Y] - row[fx.C_Y]) <= ENTANGLE_NEAR
+                for h in held:
+                    ok &= np.hypot(cand[:, fx.C_X] - h[fx.C_X], cand[:, fx.C_Y] - h[fx.C_Y]) >= 300.0
             else:
                 cand = alive[alive[:, fx.C_TYPE] == p]
-            t = pointed_or_nearest(np.ones(len(cand), bool), cand)
+            t = pointed_or_nearest(np.ones(len(cand), bool) if ok is None else ok, cand)
             return False if t is None else TargetOrder(unit, oid, int(t[fx.C_ID]))
         if c == ch.ground:  # (attack ground: refused beyond the unit's range, scripts/vocab_probe.py)
             x, y = fx.bins_world(bx, by, self.view.sign)

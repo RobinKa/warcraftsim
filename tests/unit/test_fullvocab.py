@@ -396,3 +396,36 @@ def test_checks_mask_fast_path_is_the_same(game_tables):
         later = set(ch.night) | set(ch.partner) | set(ch.item) | set(ch.lab) | {ch.pickup, ch.reveal}  # (the mask's later
         cls = sorted((set(ch.timed) | set(ch.toggle)) - later)                                       # loops: not compared)
         assert len(cls) > 30 and np.array_equal(a[cls], b[cls]), trial
+
+
+def test_entangle_takes_a_free_mine_near_the_tree(game_tables):
+    """A tree of life's entangle (a partner order: a gold mine) goes to a mine the expansion macro's _entangle would
+    take: within ENTANGLE_NEAR of the tree, none entangled at it, not the gold mine hidden under an entangled one (bug
+    finder 16: in fgself-284 4,380 sent, 102 taken; a quarter of the refusals at that hidden mine, the main tree's
+    nearest). None such: not sent. The pointed mine when it is one, else the nearest."""
+    from warcraftsim.fullgame import fullvocab
+    from warcraftsim.fullgame.play import ENTANGLE, HIDDEN, BCAgent
+    from warcraftsim.protocol import TargetOrder
+    _flags(1)
+    v = fullvocab.extend({**VOCAB, "types": VOCAB["types"] + [code("etol"), code("egol"), code("ngol"), code("ewsp")]})
+    c = v["orders"].index([ENTANGLE, fx.UNIT]) + 1
+    bot = BCAgent(None, v, 0, None)
+    bot.view = bot.enc.view(0, 1.0, [3, 1])
+    bot.trees, bot.building_since, bot.t = {}, {}, 0
+
+    def place(r, x, y):
+        r[fx.C_X], r[fx.C_Y] = x, y
+        return r
+    tree = place(_row(1, "etol", fx.STRUCTURE), 0, 0)
+    main = place(_row(2, "egol", fx.STRUCTURE), 300, 0)
+    under = place(_row(3, "ngol", fx.STRUCTURE | HIDDEN, owner=15), 300, 0)  # (the mine under the entangled one)
+    far = place(_row(4, "ngol", fx.STRUCTURE, owner=15), 2600, 0)
+    near = place(_row(5, "ngol", fx.STRUCTURE, owner=15), -900, 300)
+
+    def send(rows, k):
+        bot.rows = rows
+        return bot._full(rows, 0, c, ENTANGLE, fx.UNIT, k, 0, 0, 1, lambda *a: True)
+    assert send(np.stack([tree, main, under, far]), 2) is False  # (pointed at the hidden one; the other too far)
+    assert send(np.stack([tree, main, under, far]), 3) is False
+    assert send(np.stack([tree, main, under, far, near]), 2) == TargetOrder(1, ENTANGLE, 5)
+    assert send(np.stack([tree, main, under, far, near]), 4) == TargetOrder(1, ENTANGLE, 5)
