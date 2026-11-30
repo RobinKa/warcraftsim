@@ -15,9 +15,10 @@ same as the pool-per-graph graph's (the same kernels).
 
 update: the learner's update (GraphedUpdate, the run's settings) and its exploiter's (4,096 steps), each one update on
 synthetic steps of the run's shapes (some chunks at 140-160 entities so the widest width is captured), --graph-pools 0
-(two pools, two capture streams) and then 1 (the exploiter's in the main one's): reserved memory after the main update,
-after the exploiter's (its warm-up's peak too), and the weights after main, exploiter, main again: bit for bit the same
-in both modes (the replays never overlap, so sharing changes no number).
+(two pools, two capture streams), then 1 (the exploiter's in the main one's), then 0 again: reserved memory after the
+main update, after the exploiter's (its warm-up's peak too), and the weights after main, exploiter, main again: bit for
+bit the same in both modes (the replays never overlap, so sharing changes no number), or no further apart than the two
+runs of mode 0 (if a backward kernel's atomics make runs differ at all).
 
 Prints GiB. Expect (fgself-284's network, three architectures x 10 slots): infer's pools 0 several GiB more than 1; the
 exploiter's update adding about the main update's pool in mode 0 and close to nothing in mode 1.
@@ -196,8 +197,8 @@ def bench_update(a, c: dict, ck: dict, device) -> None:
     xchunks += make_chunks(base, 64, rng, 150.0, 4.0, a.label_share)
     steps = [s for ch in chunks for s in ch]
     xsteps = [s for ch in xchunks for s in ch]
-    results = {}
-    for pools in (0, 1):
+    results = []
+    for pools in (0, 1, 0):  # (0 twice: the run-to-run floor, if a backward kernel's atomics make one)
         over = {"graph_pools": pools, **({"update_widths": a.widths} if a.widths else {})}
         args = update_args(c, over)
         args.graph_pools = pools
@@ -231,15 +232,18 @@ def bench_update(a, c: dict, ck: dict, device) -> None:
         print(f"--graph-pools {pools} (widths {up.widths}): main update {r1 - r0:+.2f} GiB ({describe(before, p1)}; peak "
               f"{peak1:.2f}); the exploiter's first update {r2 - r1:+.2f} GiB ({describe(p1, p2)}; peak {peak2:.2f}); "
               f"main again {r3 - r2:+.2f}; {time.time() - t0:.0f} s", flush=True)
-        results[pools] = ([p.detach().float().cpu() for p in net.parameters()],
-                          [p.detach().float().cpu() for p in xnet.parameters()])
+        results.append(([p.detach().float().cpu() for p in net.parameters()],
+                        [p.detach().float().cpu() for p in xnet.parameters()]))
         del up, xup, opt, xopt, net, xnet, ref
         torch._dynamo.reset()
         torch.cuda.empty_cache()
-    dm = max(float((x - y).abs().max()) for x, y in zip(results[0][0], results[1][0]))
-    dx = max(float((x - y).abs().max()) for x, y in zip(results[0][1], results[1][1]))
-    print(f"exactness: the main network's weights after main, exploiter, main: max |diff| {dm:.3g}; the exploiter's "
-          f"{dx:.3g} -> {'OK (bit for bit)' if dm == 0 and dx == 0 else 'DIFFERENT'}", flush=True)
+    def diff(i: int, j: int, k: int) -> float:
+        return max(float((x - y).abs().max()) for x, y in zip(results[i][k], results[j][k]))
+    dm, dx, floor_m, floor_x = diff(0, 1, 0), diff(0, 1, 1), diff(0, 2, 0), diff(0, 2, 1)
+    verdict = ("OK (bit for bit)" if dm == 0 and dx == 0 else
+               "OK (within the run-to-run floor)" if dm <= floor_m and dx <= floor_x else "DIFFERENT")
+    print(f"exactness: weights after main, exploiter, main, --graph-pools 1 against 0: max |diff| main {dm:.3g}, exploiter "
+          f"{dx:.3g}; 0 against 0 again (the floor): {floor_m:.3g}, {floor_x:.3g} -> {verdict}", flush=True)
 
 
 def main() -> int:
