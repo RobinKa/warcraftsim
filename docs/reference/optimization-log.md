@@ -995,7 +995,7 @@ What it costs: a stacked call computes S x B rows (every slot, the round's large
 
 | item | how many | GB | after this change |
 |---|---|---|---|
-| inference graphs, past snapshot slots: 3 architectures x 10 slots x 6 shapes (rows 4, 16 x entities 48, 96, 160), **a private pool each** | 180 | ~4.4 | one pool a slot, 25 slots: ~0.9 (`--infer-past-rows 4`: ~0.6) |
+| inference graphs, past snapshot slots: 3 architectures x 10 slots x 6 shapes (rows 4, 16 x entities 48, 96, 160), **a private pool each** | 180 | ~4.1 | one pool a slot, 25 slots: ~0.9 (`--infer-past-rows 4`: ~0.6) |
 | inference graphs, current network: rows 8-64 x entities 32-160, a pool each | 30 | ~1.0-1.4 | one pool: ~0.15 |
 | the learner's update graphs (one pool across widths; the widest, 160 entities x 256 steps, sets it: ~380 MB of saved activations a layer) | 5 keys | ~4-5 | the same |
 | the exploiter's update graphs, a pool of their own | 5 keys | up to ~4-5 (as many widths as it has met) | ~0 (the main one's pool) |
@@ -1007,7 +1007,7 @@ What it costs: a stacked call computes S x B rows (every slot, the round's large
 | CUDA context, cuBLAS handles, the kernels' modules, the instantiated graphs (not PyTorch's) | | ~1.4 (the OOM message's "this process" less PyTorch's) | the same |
 | cuBLAS workspaces: one per (thread, capture stream), 8.125 MiB on this GPU (torch's default below sm90): ~33 streams since `own_stream` (6e7a20f), 32 before | 33 | ~0.27 | 32 (the exploiter's updater on the main one's stream) |
 
-So ~18 GB steady and ~23 GB at the exploiter's first capture of a wide width; about **9 GB steady** (~14 at that peak) after this change, if the estimates hold. The estimates follow the caching allocator's segments: a pool's allocations under 1 MiB come from 2 MiB segments, 1-10 MiB ones from 20 MiB segments, so each private pool holds at least ~22 MiB however small its graph; a past slot's graph at 4 rows x 48 entities needs ~2 MB. The observed step agrees: dropping 120 slot graphs (`--infer-past-entities` 32,48,64,96 to 48,96) took the start's memory from ~19.1 to ~16.6 GB, ~20 MiB a graph. The stream fix (6e7a20f) added only ~2 workspaces (~16 MiB).
+So ~18 GB steady and ~23 GB at the exploiter's first capture of a wide width; about **9 GB steady** (~14 at that peak) after this change, if the estimates hold. The estimates follow the caching allocator's segments: a pool's allocations under 1 MiB come from 2 MiB segments, 1-10 MiB ones from 20 MiB segments, so a private pool holds a 20 MiB segment as soon as one of its tensors passes 1 MiB, however little of it the graph uses. A past slot's graph: 4 rows x 48 entities (196 tokens, the feed-forward's activation 0.6 MB) ~4 MiB; 4 x 96 to 16 x 48 ~24 MiB; 16 x 160 (2,576 tokens, two 7.9 MB activations, the order head's 3.2 MB) ~44 MiB: ~150 MiB a slot of the current architecture in separate pools, ~44 MiB shared. The observed step agrees: dropping 120 slot graphs (`--infer-past-entities` 32,48,64,96 to 48,96: 4-26 MiB each by this rule, ~1.6 GiB) lowered the start's memory by ~1.3 GB or more (~17.9-19.1 GB against 16.6; the earlier readings partly after the first update). The stream fix (6e7a20f) added only ~2 workspaces (~16 MiB).
 
 **What changed (all exact: the same kernels on the same numbers; only where intermediates live):**
 
