@@ -155,8 +155,8 @@ def test_heal_and_recharge_not_on_own_units_at_full_health():
 
 def test_refused_spells_and_orders_not_sent():
     """Bug finder 16 (fgself-284's refusal contexts): a healing wave on a unit of the player's at full health, a mana
-    burn on a unit without mana, a unit's right-click on a point and the order 851973 in any form are refused by the
-    game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana, a building's right-click on a point
+    burn on a unit without mana, a unit's right-click on a point, the order 851973 in any form and a building's move (a
+    rooted ancient's) are refused by the game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana, a building's right-click on a point
     (its rally) and a right-click on a unit go out."""
     extra = [[852501, fx.UNIT], [852179, fx.UNIT], [fx.SMART, fx.POINT], [851973, fx.UNIT], [851973, fx.POINT],
              [fx.SMART, fx.UNIT]]
@@ -186,7 +186,9 @@ def test_refused_spells_and_orders_not_sent():
     assert _send(bot, st, 20, smart_unit, 2) == [TargetOrder(20, fx.SMART, 2)]
     assert _send(bot, st, 31, o73_unit, 40) == []
     assert _send(bot, st, 31, o73_pt) == []
-    assert bot.futile_orders == 5
+    assert _send(bot, st, 1, MOVE) == []  # (a building's move: a rooted ancient's, refused)
+    assert isinstance(_send(bot, st, 31, MOVE)[0], PointOrder)
+    assert bot.futile_orders == 6
     fx.set_econ_masks(0)  # (bit 64 off: as before)
     assert _send(bot, st, 31, burn, 40) == [TargetOrder(31, 852179, 40)]
     assert _send(bot, st, 20, smart_pt) == [PointOrder(20, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
