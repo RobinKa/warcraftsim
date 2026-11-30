@@ -4564,6 +4564,80 @@ ANCHOR2: list = []  # (--ref2: a second KL anchor's network, set by main; none w
 REF_KL_UNITS = "all"  # (--ref-kl-units: main sets it)
 
 
+def nan_start(net: FullGameNet, opt) -> tuple:
+    """--nan-dump: the network's state and Adam's an update starts from (copies, where they are)."""
+    return {k: v.detach().clone() for k, v in net.state_dict().items()}, adam_snapshot(opt)
+
+
+@torch.no_grad()
+def nan_restore(net: FullGameNet, opt, start: tuple) -> None:
+    """--nan-dump: the network and Adam back to nan_start's state (a parameter without a state then: none again, not the
+    update's NaN moments), so the stop's checkpoint and Adam file are the last finite ones, a resume's start."""
+    net.load_state_dict(start[0])
+    adam_restore(opt, start[1])
+    for q, saved in zip([q for g in opt.param_groups for q in g["params"]], start[1]):
+        if not saved:
+            opt.state.pop(q, None)
+
+
+def non_finite(stats: dict) -> list[str]:
+    """An update's losses and gradient norm that came out NaN or infinite."""
+    return [k for k, v in stats.items()
+            if (k.startswith("loss/") or k == "grad_norm") and isinstance(v, float) and not math.isfinite(v)]
+
+
+def save_nan_dump(path: Path, start: tuple, net: FullGameNet, ref: FullGameNet | None, vocab: dict, args, chunks: list,
+                  warmup: bool, update: int, stats: dict) -> Path:
+    """--nan-dump: a non-finite update's batch (its chunks, as the update took them) and what it started from (nan_start;
+    the anchor's weights), its flags and statistics: scripts/nan_replay.py replays it minibatch by minibatch."""
+    def cpu(v):
+        return v.detach().cpu() if torch.is_tensor(v) else v
+    model, adam = start
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save({"model": {k: cpu(v) for k, v in model.items()}, "config": dict(net.config), "vocab": vocab,
+                "adam": [{k: cpu(v) for k, v in st.items()} for st in adam],
+                "ref": ({"model": {k: cpu(v) for k, v in ref.state_dict().items()}, "config": dict(ref.config)}
+                        if ref is not None else None),
+                "chunks": [list(c) for c in chunks], "warmup": bool(warmup), "update": int(update), "stats": dict(stats),
+                "args": dict(vars(args))}, tmp)
+    tmp.replace(path)
+    return path
+
+
+def label_floors(args, vocab: dict, device) -> None:
+    """The label losses' floors (--teach-floor, --teach-floor-orders, --teach-floor-place, --teach-floor-pointer) in the
+    run's vocabulary, into the module's globals distill_loss reads (main sets them; scripts/nan_replay.py as main)."""
+    global TEACH_FLOOR, TEACH_FLOOR_LESSONS, TEACH_FLOOR_PLACE, TEACH_FLOOR_POINTER
+    TEACH_FLOOR = None
+    if args.teach_floor > 0:  # (--teach-floor: the classes floored, in the run's vocabulary)
+        TEACH_FLOOR = (floor_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g)).to(device),
+                       math.log(args.teach_floor))
+        print(f"--teach-floor {args.teach_floor}: {int(TEACH_FLOOR[0].sum())} order classes' labels capped", flush=True)
+    TEACH_FLOOR_LESSONS = None
+    if args.teach_floor > 0:  # (--teach-floor-orders workers: floored on the teacher's own lessons only)
+        lm = floor_lesson_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
+        if lm is not None:
+            TEACH_FLOOR_LESSONS = (lm.to(device), math.log(args.teach_floor))
+            print(f"--teach-floor-orders workers: the teacher's lessons of {int(lm.sum())} train orders capped at "
+                  f"{args.teach_floor}", flush=True)
+    TEACH_FLOOR_PLACE = None
+    if args.teach_floor > 0 or args.teach_floor_place > 0:  # (--teach-floor-orders moves: the attack-move's lessons
+        # floored with their place; with --teach-floor-place alone too: at --teach-floor 0 it had been ignored and the
+        # attack-move's lessons pushed without a limit, as before the flag; no run had that pair; bug finder 11)
+        pm = floor_place_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
+        if pm is not None:
+            place = args.teach_floor_place or args.teach_floor
+            TEACH_FLOOR_PLACE = (pm.to(device), math.log(place))
+            print(f"--teach-floor-orders moves: the attack-move's lessons teach their place alone, under {place}", flush=True)
+    TEACH_FLOOR_POINTER = None
+    if args.teach_floor > 0 or args.teach_floor_place > 0 or args.teach_floor_pointer > 0:  # (--teach-floor-orders harvest)
+        hm = floor_pointer_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
+        if hm is not None:
+            pointer = args.teach_floor_pointer or args.teach_floor_place or args.teach_floor
+            TEACH_FLOOR_POINTER = (hm.to(device), math.log(pointer))
+            print(f"--teach-floor-orders harvest: a harvest lesson teaches its mine alone, under {pointer}", flush=True)
+
+
 def anchor_units(ent, own):
     """--ref-kl-units macro: `own` [N, O] kept only for the units that are workers or buildings (their features' flag
     channels): the anchor's KL then pulls on production and economy alone, the army and the heroes free (the anchor
@@ -6612,6 +6686,11 @@ def main(argv: list[str] | None = None) -> int:
                     "separated, each a CUDA graph per shape (up to 160 always; empty: 32,48,64,96,128,160)")
     ap.add_argument("--cuda-graphs", type=int, default=1, help="the update's minibatch steps as CUDA graphs (GraphedUpdate; "
                                                              "networks with memory)")
+    ap.add_argument("--nan-dump", type=int, default=0, help="1: an update whose losses or gradient norm come out "
+                    "non-finite stops the run, saving the batch and the state it started from (the network's, Adam's, the "
+                    "anchor's) to nan-dump.pt in the run's folder, for scripts/nan_replay.py (the CPU, minibatch by "
+                    "minibatch). The 14-layer starts went NaN in their first updates and then hung the GPU, with "
+                    "nothing kept to see why (fgself-278..280). Costs a copy of the weights and Adam's state each update")
     ap.add_argument("--compile", type=int, default=1, help="the actors' network calls as CUDA graphs")
     ap.add_argument("--infer-period-ms", type=float, default=4.0,
                     help="the inference server makes a round of calls at most this often (0: whenever requests wait)")
@@ -6917,38 +6996,7 @@ def main(argv: list[str] | None = None) -> int:
             p.requires_grad_(False)
         ANCHOR2.append(r2)
         print(f"--ref2 {args.ref2}: a second anchor, KL {args.ref2_kl_mode} x{args.ref2_kl}", flush=True)
-    global TEACH_FLOOR
-    TEACH_FLOOR = None
-    if args.teach_floor > 0:  # (--teach-floor: the classes floored, in the run's vocabulary)
-        TEACH_FLOOR = (floor_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g)).to(device),
-                       math.log(args.teach_floor))
-        print(f"--teach-floor {args.teach_floor}: {int(TEACH_FLOOR[0].sum())} order classes' labels capped", flush=True)
-    global TEACH_FLOOR_LESSONS
-    TEACH_FLOOR_LESSONS = None
-    if args.teach_floor > 0:  # (--teach-floor-orders workers: floored on the teacher's own lessons only)
-        lm = floor_lesson_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
-        if lm is not None:
-            TEACH_FLOOR_LESSONS = (lm.to(device), math.log(args.teach_floor))
-            print(f"--teach-floor-orders workers: the teacher's lessons of {int(lm.sum())} train orders capped at "
-                  f"{args.teach_floor}", flush=True)
-    global TEACH_FLOOR_PLACE
-    TEACH_FLOOR_PLACE = None
-    if args.teach_floor > 0 or args.teach_floor_place > 0:  # (--teach-floor-orders moves: the attack-move's lessons
-        # floored with their place; with --teach-floor-place alone too: at --teach-floor 0 it had been ignored and the
-        # attack-move's lessons pushed without a limit, as before the flag; no run had that pair; bug finder 11)
-        pm = floor_place_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
-        if pm is not None:
-            place = args.teach_floor_place or args.teach_floor
-            TEACH_FLOOR_PLACE = (pm.to(device), math.log(place))
-            print(f"--teach-floor-orders moves: the attack-move's lessons teach their place alone, under {place}", flush=True)
-    global TEACH_FLOOR_POINTER
-    TEACH_FLOOR_POINTER = None
-    if args.teach_floor > 0 or args.teach_floor_place > 0 or args.teach_floor_pointer > 0:  # (--teach-floor-orders harvest)
-        hm = floor_pointer_classes(vocab, tuple(g for g in args.teach_floor_orders.split(",") if g))
-        if hm is not None:
-            pointer = args.teach_floor_pointer or args.teach_floor_place or args.teach_floor
-            TEACH_FLOOR_POINTER = (hm.to(device), math.log(pointer))
-            print(f"--teach-floor-orders harvest: a harvest lesson teaches its mine alone, under {pointer}", flush=True)
+    label_floors(args, vocab, device)
     if args.resume:  # (a resumed grown network: its own shapes)
         cks = sorted((run_dir / "checkpoints").glob("[0-9]*.pt"))
         src = args.resume_weights if args.resume_weights else (cks[-1] if cks else None)
@@ -7629,6 +7677,7 @@ def main(argv: list[str] | None = None) -> int:
                     parts = ppo_update(net, ref, opt, steps, args, warmup, device, batch_chunks, None, measure=True,
                                        terms=terms)
                 measured = {**noise.add(parts, args.minibatch), "perf/noise": time.time() - t_noise}
+            nan_from = nan_start(net, opt) if args.nan_dump else None  # (--nan-dump: what the update starts from)
             if updater is not None:
                 try:
                     stats = updater.update(steps, batch_chunks, warmup, bc_iter)
@@ -7638,6 +7687,12 @@ def main(argv: list[str] | None = None) -> int:
                     updater = None
             if stats is None:
                 stats = ppo_update(net, ref, opt, steps, args, warmup, device, batch_chunks, bc_iter)
+            if nan_from is not None and non_finite(stats):  # (before the act average and the games take the weights)
+                dump = save_nan_dump(run_dir / "nan-dump.pt", nan_from, net, ref, vocab, args, batch_chunks, warmup,
+                                     update, stats)
+                nan_restore(net, opt, nan_from)  # (the stop's checkpoint: the last finite state, a resume's start)
+                raise RuntimeError(f"--nan-dump: update {update + 1} went non-finite ({', '.join(non_finite(stats))}); "
+                                   f"its batch and the state it started from: {dump} (scripts/nan_replay.py)")
             if ema is not None:  # --ref-ema: the anchor a step towards the updated policy (outside the graphs)
                 ema.step()
                 stats.update(ema.distances())

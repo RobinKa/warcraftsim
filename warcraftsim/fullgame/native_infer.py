@@ -39,6 +39,26 @@ def stale_versions(keys, run_dir: str | Path, keep: int = KEEP_VERSIONS) -> list
     return [k for ks in groups.values() for k in sorted(ks)[:-keep]]
 
 
+def memory_width(config: dict) -> int:
+    """A network's memory state's width in the rows (its d with a memory core, else none)."""
+    return int(config["d"]) if config.get("memory") else 0
+
+
+def check_memory_widths(current: dict, others: list) -> None:
+    """The past snapshots' architectures (`others`: their configs) against the run's network's (`current`): the shared
+    rows hold the run's network's memory width, and the loop gives each call its own (narrower: the rest of its row);
+    a wider one would lose its memory's tail every step (csrc/infer_loop.cpp), so it is refused here, before a game. (A
+    run's network without memory: the rows hold none, and every snapshot's memory starts from zeros each step, as in
+    the Python server's rows.)"""
+    room = memory_width(current)
+    if not room:
+        return
+    wide = sorted({(memory_width(c), c.get("layers")) for c in others if memory_width(c) > room})
+    if wide:
+        raise RuntimeError(f"past snapshots with a wider memory than the run's network's {room} ((width, layers): {wide}): "
+                           f"the shared rows hold the run's width (play them in a run of their width)")
+
+
 def build_source(src: Path) -> tuple[Path, str | None]:
     """The source to build: a copy in a folder named by its hash (torch's cache: ~/.cache/torch_extensions/<python,
     cuda>/w3_infer_loop-<hash>/), where torch builds it. One build a source, shared by the checkouts that have it (a
@@ -157,9 +177,11 @@ class NativeServer:
         return E * (fx.F + 3) + net.config["G"] + 1 + net.config["n_orders"] + d
 
     def _build(self):
+        sh, net = self.shared, self.nets.current
+        check_memory_widths(net.config, [h[0].config for h in self.swap.hosts.values()]
+                            + [ps.config for ps in self.stacks.values()])
         ext = extension()
         loop = ext.Loop()
-        sh, net = self.shared, self.nets.current
         d = net.config["d"] if net.memory else 0
         loop.set_rows([a.ctypes.data for a in (sh.ent, sh.typ, sh.cur, sh.glob, sh.n_own, sh.avail, sh.h, sh.out)],
                       fx.MAX_ENT, fx.F, fx.MAX_OWN, net.config["G"], net.config["n_orders"], d)

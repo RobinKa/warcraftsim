@@ -46,8 +46,11 @@ class FullGameNet(nn.Module):
                  priv: int = 0, order_temperature: float = 1.0, bins: int = 128, z: int = 0, gx: int = 0,
                  valid: int = 0, vparts: int = 0, ghost: bool = False, privileged: bool = False, fine: int = 0,
                  vtax: int = 0, vmana: int = 0, obsfull: int = 0, omask: int = 0, vbins: int = 0,
-                 vmin: float = VALUE_MIN, vmax: float = VALUE_MAX, vsigma: float = VALUE_SIGMA):
+                 vmin: float = VALUE_MIN, vmax: float = VALUE_MAX, vsigma: float = VALUE_SIGMA, ff: int = 0):
         super().__init__()
+        # each transformer layer's feed-forward width (0: 4 d, PyTorch's and every network's before scripts/grow_model.py
+        # --ff; in the config only when it differs, so an older checkpoint's config and architecture key stay as they were)
+        ff = int(ff) or 4 * int(d)
         if obsfull and fx.OBS_FULL != int(obsfull):  # (--obs-full: its block travels in the config, so the features'
             fx.set_obs_full(int(obsfull))             # width is the network's in any process that builds it)
         self.config = dict(n_types=n_types, n_cur=n_cur, n_orders=n_orders, G=G, d=d, heads=heads, layers=layers,
@@ -59,7 +62,7 @@ class FullGameNet(nn.Module):
                            **({"vtax": int(vtax)} if vtax else {}), **({"vmana": 1} if vmana else {}),
                            **({"obsfull": int(obsfull)} if obsfull else {}), **({"omask": int(omask)} if omask else {}),
                            **({"vbins": int(vbins), "vmin": float(vmin), "vmax": float(vmax), "vsigma": float(vsigma)}
-                              if vbins else {}))
+                              if vbins else {}), **({"ff": ff} if ff != 4 * int(d) else {}))
         if vmana:  # (--full-vocab's mask bits travel in the config: the actors' networks are built from it and a state
             # dict, never by set_valid, and a bit only the learner checks is a -1e9 log-probability in the update)
             from .fullvocab import mana_steps
@@ -86,7 +89,7 @@ class FullGameNet(nn.Module):
         self.type_emb = nn.Embedding(n_types, d)
         self.cur_emb = nn.Embedding(n_cur, d)
         self.glob = nn.Sequential(nn.Linear(G - self.priv, d), nn.ReLU(), nn.Linear(d, d))
-        layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=dropout, batch_first=True, norm_first=True)
+        layer = nn.TransformerEncoderLayer(d, heads, ff, dropout=dropout, batch_first=True, norm_first=True)
         self.transformer = nn.TransformerEncoder(layer, layers, norm=nn.LayerNorm(d), enable_nested_tensor=False)
         self.order = nn.Sequential(nn.Linear(2 * d, d), nn.ReLU(), nn.Linear(d, n_orders))
         self.order_emb = nn.Embedding(n_orders, d)
