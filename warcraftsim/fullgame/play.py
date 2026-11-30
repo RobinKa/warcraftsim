@@ -118,6 +118,9 @@ MACHINES = fx.REPAIR_MACHINES  # (repairable)
 MINED_BY = {"undead": HAUNT, "nightelf": int.from_bytes(b"egol", "big")}  # (their own; humans and orcs: a plain one)
 EXPAND_HALLS = {r: int.from_bytes(h.encode(), "big") for r, h in (("human", "htow"), ("orc", "ogre"), ("nightelf", "etol"))}
 CANCEL = 851976  # a building's queue: its last unit
+# a frame's orders the game may take (_futile: a building under construction casts nothing): its cancel, its rally point
+# (setrally; a right-click on a point or a unit)
+FRAME_ORDERS = frozenset((CANCEL, 851980, fx.SMART))
 ALTARS = [int.from_bytes(c.encode(), "big") for c in ("halt", "oalt", "uaod", "eate")]
 ENTANGLE = 852147  # a tree of life's entangle gold mine (tested 2026-10-23: given 840 from the mine, it uproots, walks
 # nearer and the mine is entangled ~9 s on)
@@ -1353,6 +1356,10 @@ class BCAgent:
             return True
         if oid == fx.SMART and kind == fx.POINT and not int(row[fx.C_FLAGS]) & (fx.STRUCTURE | fx.HERO):
             return True  # (a building's sets its rally; a hero's: not among the refusals seen nor probed, left as it was)
+        if (int(row[fx.C_FLAGS]) & (fx.STRUCTURE | fx.CONSTRUCTING) == fx.STRUCTURE | fx.CONSTRUCTING
+                and oid < TYPE_CODE and oid not in FRAME_ORDERS):  # (a frame's ability: moon wells' recharge, a pit's
+            # sacrifice, a burrow's battle stations, 1% of fgself-284's sampled refusals; its trains: produce)
+            return True
         if oid == fx.MOVE and int(row[fx.C_FLAGS]) & fx.STRUCTURE:  # (a building's move: a rooted ancient's, which the
             # policy can't uproot (fullvocab's "uproot" left out); refused, 5.9 a night elf game in fgself-284's first
             # 4,198 training games, 88% of the 1,518 sampled move refusals a tree of life's or of ages'; bug finder 16)

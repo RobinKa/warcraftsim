@@ -156,19 +156,21 @@ def test_heal_and_recharge_not_on_own_units_at_full_health():
 
 def test_refused_spells_and_orders_not_sent():
     """Bug finder 16 (fgself-284's refusal contexts): a healing wave on a unit of the player's at full health, a mana
-    burn on a unit without mana, a unit's right-click on a point, the order 851973 in any form and a building's move (a
-    rooted ancient's) are refused by the game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana,
+    burn on a unit without mana, a unit's right-click on a point, the order 851973 in any form, a building's move (a
+    rooted ancient's) and a frame's ability are refused by the game: not sent. A healing wave on a hurt one, a mana burn on a hero with mana,
     a building's right-click on a point (its rally), a hero's (not seen refused) and a right-click on a unit go out."""
     extra = [[852501, fx.UNIT], [852179, fx.UNIT], [fx.SMART, fx.POINT], [851973, fx.UNIT], [851973, fx.POINT],
-             [fx.SMART, fx.UNIT]]
-    vocab = dict(VOCAB, types=VOCAB["types"] + [code(c) for c in ("Oshd", "Edem", "opeo", "Hamg", "hbar")],
+             [fx.SMART, fx.UNIT], [852099, fx.IMMEDIATE]]
+    vocab = dict(VOCAB, types=VOCAB["types"] + [code(c) for c in ("Oshd", "Edem", "opeo", "Hamg", "hbar", "otrb")],
                  orders=VOCAB["orders"] + extra)
-    wave, burn, smart_pt, o73_unit, o73_pt, smart_unit = range(len(VOCAB["orders"]) + 1, len(VOCAB["orders"]) + 7)
+    wave, burn, smart_pt, o73_unit, o73_pt, smart_unit, stations = range(len(VOCAB["orders"]) + 1,
+                                                                          len(VOCAB["orders"]) + 8)
     from warcraftsim.fullgame.play import BCAgent
     sh = _unit(30, 0, -1500, 0, "Oshd", fx.HERO)  # (at full health)
     dh = _unit(31, 0, -1500, 100, "Edem", fx.HERO)
     hurt = _unit(32, 0, -1500, 200, "hfoo", hp=200)
     barracks = _unit(33, 0, -1800, 0, "hbar", fx.STRUCTURE)
+    burrow, frame = _unit(34, 0, -1800, 300, "otrb", fx.STRUCTURE), _unit(35, 0, -1800, 600, "otrb", fx.STRUCTURE | 8)
     peon = _unit(40, 1, -1200, 0, "opeo", fx.WORKER, vis=3)  # (no mana)
     mage = _unit(41, 1, -1200, 100, "Hamg", fx.HERO, vis=3)
     mage[fx.C_MANA], mage[fx.C_MAXMANA] = 150, 285
@@ -177,7 +179,8 @@ def test_refused_spells_and_orders_not_sent():
     bot.view = bot.enc.view(0, 1.0, [1, 3])
     bot.trees, bot.building_since, bot.t = {}, {}, 0
     bot.me = np.asarray([0, 0, 500, 500, 5, 30, 0])
-    st = bot.view.step(_base(5, [sh, dh, hurt, barracks, peon, mage]), bot.me, np.zeros((0, 5), np.int64), 0)
+    st = bot.view.step(_base(5, [sh, dh, hurt, barracks, burrow, frame, peon, mage]), bot.me, np.zeros((0, 5), np.int64),
+                       0)
     assert _send(bot, st, 30, wave, 30) == []  # (itself at full health)
     assert _send(bot, st, 30, wave, 32) == [TargetOrder(30, 852501, 32)]
     assert _send(bot, st, 31, burn, 40) == []  # (a peon: no mana to burn)
@@ -190,7 +193,10 @@ def test_refused_spells_and_orders_not_sent():
     assert _send(bot, st, 31, o73_pt) == []
     assert _send(bot, st, 1, MOVE) == []  # (a building's move: a rooted ancient's, refused)
     assert isinstance(_send(bot, st, 31, MOVE)[0], PointOrder)
-    assert bot.futile_orders == 6
+    assert _send(bot, st, 35, stations) == []  # (a frame casts nothing)
+    assert _send(bot, st, 34, stations) == [ImmediateOrder(34, 852099)]
+    assert _send(bot, st, 35, smart_pt) == [PointOrder(35, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]  # (rally)
+    assert bot.futile_orders == 7
     fx.set_econ_masks(0)  # (bit 64 off: as before)
     assert _send(bot, st, 31, burn, 40) == [TargetOrder(31, 852179, 40)]
     assert _send(bot, st, 20, smart_pt) == [PointOrder(20, fx.SMART, *fx.bins_world(0, 0, bot.view.sign))]
