@@ -104,7 +104,7 @@ class PastStack:
     def __init__(self, src: FullGameNet, slots: int, device, rows=STACK_ROWS, entities=(64,), fuse: bool = False,
                  bf16: bool = False, mixed: bool = False, tf32: bool = False, generator: torch.Generator | None = None,
                  capture_mode: str = "global"):
-        from .selfplay import flat_layout, pack_flat
+        from .selfplay import flat_layout, own_stream, pack_flat
         if slots < 1:
             raise ValueError("a stack of at least one slot")
         self.S, self.device = int(slots), torch.device(device)
@@ -136,7 +136,10 @@ class PastStack:
         self._core = None
         self.graphs: dict[tuple, tuple] = {}  # (rows per slot, entities) -> (input, graph, output)
         self.pool = torch.cuda.graph_pool_handle() if cuda else None  # (its graphs run one at a time, on one stream)
-        self.stream = torch.cuda.Stream(device=self.device) if cuda else None
+        # (captured on a stream of its own: torch's pool gives its first stream again as its 33rd, and a graph keeps
+        # the cuBLAS workspace of its capture stream; others' graphs replayed beside these must not count in it:
+        # own_stream)
+        self.stream = own_stream(self.device) if cuda else None
 
     # the slots' weights ---------------------------------------------------------------------------------------------
     def dst(self, s: int) -> list[tuple[int, int]]:
@@ -213,8 +216,10 @@ class PastStack:
         if key not in self.graphs:
             x = blank_rows(self.net, self.S * key[0], key[1]).to(self.device)
             with torch.no_grad(), matmul_precision(self.tf32):
-                for _ in range(2):  # (outside the capture: what the first calls set up, the compile among it)
-                    self.call(x)
+                self.stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(self.stream):  # (on its capture stream: its own cuBLAS workspace from the first)
+                    for _ in range(2):  # (outside the capture: what the first calls set up, the compile among it)
+                        self.call(x)
                 torch.cuda.synchronize()
                 graph = torch.cuda.CUDAGraph()
                 if self.generator is not None:

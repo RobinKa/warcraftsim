@@ -201,6 +201,45 @@ def matmul_precision(tf32: bool):
         b.cuda.matmul.fp32_precision, b.mkldnn.matmul.fp32_precision = old[1], old[2]
 
 
+OWN_STREAMS: list[int] = []  # the streams own_stream made (their handles): never destroyed, see own_stream
+_POOL_FALLBACK: list[str] = []  # (why own_stream fell back to torch's pool, once said)
+
+
+def _new_stream(device: torch.device, priority: int) -> int:
+    """A new non-blocking CUDA stream on `device` (the runtime's, through cuda.bindings: torch's own dependency) -> its
+    handle."""
+    from torch.cuda._utils import _check_cuda_bindings, _cuda_bindings_runtime as rt
+    if rt is None:
+        raise RuntimeError("cuda.bindings is not available")
+    with torch.cuda.device(device):
+        return int(_check_cuda_bindings(rt.cudaStreamCreateWithPriority(rt.cudaStreamNonBlocking, int(priority))))
+
+
+def own_stream(device, priority: int = 0) -> torch.cuda.Stream:
+    """A CUDA stream no other caller gets: for capturing CUDA graphs on (Inference's networks, the past snapshots'
+    stacks, the learner's update). torch.cuda.Stream hands out the streams of a pool, 32 a priority, round robin: the
+    33rd is the first again. cuBLAS's workspace is torch's per (handle, stream), and a graph keeps the one of the stream
+    it was captured on, so two graphs captured on one stream count their split-K kernels in the same memory: replayed
+    side by side, one waits forever (the GPU at 100%) or reads the other's partial sums (NaNs, illegal addresses).
+    With a third architecture's past snapshot slots (a grown network's league: 31 capture streams) the learner's update
+    graphs were captured on the current network's stream (fgself-278..280's NaNs, 282's deadlock in its first update),
+    and the Python server's ~42 lazily made streams wrapped mid-run (fgself-283's illegal memory access). Kept for the
+    process's life: torch frees a capture stream's workspace when one of its graphs is destroyed (CUDAGraph::reset), by
+    the stream's handle, so a handle must never come back for another. Without one of its own (no cuda.bindings): the
+    pool's, as before, said once."""
+    device = torch.device(device)
+    try:
+        handle = _new_stream(device, priority)
+    except Exception as e:  # noqa: BLE001 (the pool's, as before)
+        if not _POOL_FALLBACK:
+            _POOL_FALLBACK.append(f"{type(e).__name__}: {e}")
+            print(f"own_stream: torch's pool's streams ({_POOL_FALLBACK[0]}): CUDA graphs captured on its 33rd and "
+                  f"its first share cuBLAS's workspace", flush=True)
+        return torch.cuda.Stream(device=device, priority=priority)
+    OWN_STREAMS.append(handle)
+    return torch.cuda.ExternalStream(handle, device)
+
+
 def packed_call(net: FullGameNet, x: torch.Tensor, G: int, NO: int, d: int, bf16: bool, generator, guided: bool,
                 mixed: bool, noise: dict | None = None) -> torch.Tensor:
     """The network's act() from one packed input [B, W] (Inference._launch's rows) to one packed output [B, cols]: its
@@ -282,7 +321,8 @@ class Inference:
         self._graphs = weakref.WeakKeyDictionary()  # net -> {(batch, width): (input, graph, output)}
         # net -> the stream its graphs are captured on: a graph keeps the cuBLAS workspace of the stream it was
         # captured on, and two networks' graphs replayed side by side must not share one (CUDA 13's cuBLAS picks
-        # split-K kernels that count in it: two at once and one waited forever, the GPU at 100%)
+        # split-K kernels that count in it: two at once and one waited forever, the GPU at 100%). One of its own
+        # (own_stream): torch's pool gives its first stream again as its 33rd (capture_stream)
         self._capture = weakref.WeakKeyDictionary()
         self.q: queue.Queue = queue.Queue()
         if thread:
@@ -346,6 +386,15 @@ class Inference:
             self._fns[net] = packed_act
         return self._fns[net]
 
+    def capture_stream(self, net: FullGameNet) -> torch.cuda.Stream:
+        """The stream `net`'s graphs are captured on and their first calls made on: its own (own_stream), so its graphs
+        alone keep that stream's cuBLAS workspace. (With torch's pool a network's capture stream had been the 33rd
+        stream's too: a past snapshot slot's made later, or the learner's update's in the same process.)"""
+        stream = self._capture.get(net)
+        if stream is None:
+            stream = self._capture[net] = own_stream(self.device)
+        return stream
+
     def _graph(self, net: FullGameNet, host: torch.Tensor) -> tuple:
         """The call's CUDA graph at the host batch's shape: (its input, the graph, its output). The
         graph reads the network's weights where they are: new ones copied into them are used."""
@@ -353,16 +402,20 @@ class Inference:
         if host.shape not in per:
             fn = self._fn(net)
             x = host.to(self.device)
+            stream = self.capture_stream(net)
             with matmul_precision(self.tf32):  # (--infer-precision tf32: compiled and captured with it)
-                for _ in range(2):  # (outside the capture: what the first calls set up)
-                    fn(x)
+                # (outside the capture: what the first calls set up. On the capture stream too: cuBLAS's workspace is
+                # the network's own from the first call on, made outside any graph's memory pool, and the stream the
+                # call was asked on, a round's or a torch pool's, never runs a matrix multiply of its own)
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    for _ in range(2):
+                        fn(x)
                 torch.cuda.synchronize()
                 graph = torch.cuda.CUDAGraph()
                 if self.generator is not None:
                     graph.register_generator_state(self.generator)
-                if net not in self._capture:
-                    self._capture[net] = torch.cuda.Stream(device=self.device)
-                with torch.cuda.graph(graph, stream=self._capture[net], capture_error_mode=self.capture_mode):
+                with torch.cuda.graph(graph, stream=stream, capture_error_mode=self.capture_mode):
                     out = fn(x)
             per[host.shape] = (x, graph, out)
         return per[host.shape]
@@ -4969,6 +5022,7 @@ class GraphedUpdate:
         self.pool = torch.cuda.graph_pool_handle() if cuda else None
         self.mgraphs: dict[tuple, tuple] = {}  # (the noise measurement's: GraphedUpdate.measure)
         self.mpool = torch.cuda.graph_pool_handle() if cuda else None
+        self._own: torch.cuda.Stream | None = None  # (its graphs' capture stream: capture_stream)
         self.widths = update_widths(getattr(args, "update_widths", ""))  # (--update-widths)
         self.mean = torch.zeros((), device=device)
         self.std = torch.ones((), device=device)
@@ -5107,8 +5161,18 @@ class GraphedUpdate:
                 if isinstance(v, torch.Tensor):
                     sb[k].copy_(v, non_blocking=True)
 
+    def capture_stream(self) -> torch.cuda.Stream:
+        """The stream its graphs are warmed up and captured on: its own (own_stream). torch.cuda.graph's default
+        capture stream and the warm-ups' torch.cuda.Stream() came from torch's pool: with the native inference loop's 31
+        capture streams in the process (three architectures' past snapshot slots) the update's graphs were captured on
+        the current network's stream, sharing its cuBLAS workspace, and replayed beside its calls (fgself-282 deadlocked
+        in its first update; 278-280 went NaN)."""
+        if self._own is None:
+            self._own = own_stream(self.device)
+        return self._own
+
     def _capture(self, key: tuple, mb: dict, b: dict | None) -> tuple:
-        """Warm up on a side stream (cuBLAS, autotuning), put the weights and Adam's state back, then
+        """Warm up on its capture stream (cuBLAS, autotuning), put the weights and Adam's state back, then
         capture the step (capturing runs nothing)."""
         s, sb = self._static(mb, b)
         params = [p for p in self.net.parameters()]
@@ -5116,7 +5180,7 @@ class GraphedUpdate:
         state = {id(p): {k: v.clone() for k, v in self.opt.state[p].items() if isinstance(v, torch.Tensor)}
                  for p in params if p in self.opt.state}
         allowed = self.net.allowed.clone()
-        side = torch.cuda.Stream()
+        side = self.capture_stream()
         side.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(side):
             self._find_unused(s, sb)
@@ -5134,8 +5198,9 @@ class GraphedUpdate:
             self.net.allowed.copy_(allowed)
         self.opt.zero_grad(set_to_none=True)
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=self.pool, capture_error_mode="thread_local"):  # (an inference thread
-            out = self._step(s, sb)                                                         # may run alongside)
+        # (thread_local: an inference thread may run alongside)
+        with torch.cuda.graph(graph, pool=self.pool, stream=side, capture_error_mode="thread_local"):
+            out = self._step(s, sb)
         self.graphs[key] = (graph, s, sb, out)
         return self.graphs[key]
 
@@ -5144,7 +5209,7 @@ class GraphedUpdate:
         weights stay put) as a graph of its own, in a pool of its own: its gradients are read after each replay."""
         s, sb = self._static(mb, b)
         params = list(self.net.parameters())
-        side = torch.cuda.Stream()
+        side = self.capture_stream()
         side.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(side):
             self._find_unused(s, sb)
@@ -5156,7 +5221,7 @@ class GraphedUpdate:
         for p in params:
             p.grad = None
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=self.mpool, capture_error_mode="thread_local"):
+        with torch.cuda.graph(graph, pool=self.mpool, stream=side, capture_error_mode="thread_local"):
             self._backward(s, sb)
         grads = [p.grad for p in params]
         for p in params:
