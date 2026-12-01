@@ -4879,6 +4879,18 @@ def second_anchor_kl(ev: dict, b: dict, own, n_units, seq, args):
     return (anchor_kl(ev, ev2, args.ref2_kl_mode) * own).sum() / n_units
 
 
+def belief_shares(args, update: int, belief_from: int, *nets) -> None:
+    """--belief: each trained network's share of the head's gradient its trunk gets (belief_trunk, in place: the
+    update's CUDA graphs read it), 0 in this launch's warm-up (updates before `belief_from`), then --belief-trunk:
+    the learner's, the main exploiter's and the league exploiters' slot (bug finder 17: the slot, a copy of the learner
+    made at the launch, had kept the buffer's 1 for good, no warm-up and ten times the trunk's share). None and
+    networks without the head: skipped."""
+    share = args.belief_trunk if update >= belief_from and args.belief > 0 else 0.0
+    for m in nets:
+        if m is not None and getattr(m, "belief", 0):
+            m.belief_trunk.fill_(share)
+
+
 def belief_loss(net: FullGameNet, ev: dict, glob: torch.Tensor, valid: torch.Tensor | None = None) -> tuple:
     """--belief: the head's mean squared error on the privileged block's hidden part (features.BELIEF_SLICES: the
     opponent's resources and its side's units, the block's own scales ~0-1) over the steps with units, and its
@@ -8027,9 +8039,7 @@ def main(argv: list[str] | None = None) -> int:
             if native is not None:  # (the inference loop's statistics: rounds during the update apart)
                 native.loop.learner_busy = 1
             measured = {}
-            for m in (net, xnet):  # (--belief: the trunk's share of the head's gradient, 0 in the warm-up; the
-                if m is not None and getattr(m, "belief", 0):  # main exploiter's alike)
-                    m.belief_trunk.fill_(args.belief_trunk if update >= belief_from and args.belief > 0 else 0.0)
+            belief_shares(args, update, belief_from, net, xnet, lxs.slot if lxs is not None else None)  # (--belief)
             if memory_fade_on:  # (published with the weights: the actors see it too)
                 net.ghost_bias.fill_(-8.0 * max(0.0, 1.0 - update / args.memory_fade))
             if obs_fade_on:  # (--obs-fade: the new entity kinds, likewise; not in a fork of a network that sees them)
