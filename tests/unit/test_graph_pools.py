@@ -274,6 +274,7 @@ def server(tmp_path: Path, nets: dict, keep: int = 2):
     ns.cfg = {"run_dir": str(tmp_path)}
     ns.device = torch.device("cpu")
     ns.kept = {}
+    ns.swap = PastNet(torch.device("cpu"))  # (packs the snapshots as its slots hold them: one fp32 flat, no plan)
     ns.keep_gpu = keep
     ns.arch_ids = {arch_key(next(iter(nets.values())).config): 0}
     return ns, loads
@@ -286,7 +287,7 @@ def test_a_packed_snapshot_keeps_no_network(tmp_path):
     ns, loads = server(tmp_path, {"a": net})
     arch, places, forget = ns._snapshot("a")
     assert arch == 0 and forget == [] and ns.nets.snapshots == {}
-    flat, buffers, _ = ns.kept["a"]
+    (flat,), buffers, _ = ns.kept["a"]
     assert places[0] == (flat.data_ptr(), flat.numel() * flat.element_size())
     assert [p for p, _ in places[1:]] == [b.data_ptr() for b in net.buffers()]
     offsets, total = selfplay.flat_layout(list(net.parameters()))
@@ -311,7 +312,7 @@ def test_old_exploiter_versions_dropped_and_forgotten(tmp_path):
     assert set(ns.kept) == {member, vers[2], vers[3]}
     arch, places, forget = ns._snapshot(vers[0])  # (a long game's old version: loaded again)
     assert loads.count(vers[0]) == 2 and forget == [] and vers[0] in ns.kept
-    assert places[0][0] == ns.kept[vers[0]][0].data_ptr()
+    assert places[0][0] == ns.kept[vers[0]][0][0].data_ptr()
     assert ns._snapshot(vers[3])[2] == [vers[0]]  # (dropped at the next snapshot's call)
 
 

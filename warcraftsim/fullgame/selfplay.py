@@ -302,12 +302,15 @@ class Inference:
                  thread: bool = True, entities: tuple[int, ...] = (fx.MAX_ENT,), shared: "SharedRows | None" = None,
                  fuse: bool = False, bf16: bool = False, generator: torch.Generator | None = None,
                  capture_mode: str = "global", guide: bool = False, tf32: bool = False, mixed: bool = False,
-                 pools: int = 1, explore: bool = False):
+                 pools: int = 1, explore: bool = False, cast_once: bool = False):
         """`buckets`: the batch sizes its compiled calls pad to (the smallest that fits; default: just
         max_batch); `entities`: likewise the entity counts (a call padded 4 rows of ~47 entities to
         16 x 160: ~50 times the attention). `thread` False: no batching thread of its own (the
         inference server calls _forward). `pools` (--graph-pools): 1, a network's graphs share one memory pool; 0, a
-        pool each (as before)."""
+        pool each (as before). `cast_once` (--infer-bf16-weights, with bf16 or bf16-mixed: castonce.py): a network's
+        weights that its calls read only through autocast's casts to bf16 kept as bf16 (the current network's own
+        parameters made bf16 before its first call; a past snapshot slot's by PastNet, with bf16_plan), so the calls do
+        not cast them again each time: the same answers bit for bit."""
         self.nets, self.device, self.max_batch = nets, device, max_batch
         # guide: rows can carry a classifier-free guidance weight (model.act; --eval-guide): every call then runs the
         # network twice, so only the evaluation worker's (its games are all evaluation games)
@@ -333,6 +336,9 @@ class Inference:
         # tf32: the float32 matmuls on TF32 tensor cores (inputs rounded to 10 bits of mantissa, fp32 sums), set while a
         # call is compiled and captured (matmul_precision); the rest of the call in fp32 as before
         self.tf32 = device.type == "cuda" and ((tf32 and not self.bf16) or self.mixed)
+        # cast_once (--infer-bf16-weights): the bf16 weights cast once (castonce.py); nothing to do without bf16
+        self.cast_once = bool(cast_once) and self.bf16
+        self.plan_notes: dict[str, str] = {}  # architecture -> what bf16_plan found (said once)
         # generator: the sampling's random numbers (an inference thread in the learner's process: the learner's
         # dropout uses the default one, and a capture in one thread must not see the other's draws);
         # capture_mode "thread_local": the other thread's CUDA calls go on while a graph is captured
@@ -411,9 +417,56 @@ class Inference:
         self.wait()
         return self._finish(handle)
 
+    def bf16_plan(self, net: FullGameNet) -> list[str]:
+        """--infer-bf16-weights: the parameters of `net` (fp32) its calls read only through autocast's casts to bf16
+        (castonce.plan: traced on one eager call of this object's kind, packed_call with its flags, and checked bit for
+        bit against `net` as it is on its device) -> their names; none without bf16 or when the check fails (said)."""
+        if not self.cast_once:
+            return []
+        from . import castonce
+        from .paststack import blank_rows, pack_rows
+        G, NO, d = net.config["G"], net.config["n_orders"], net.config["d"] if net.memory else 0
+        E = min(self.entities)
+        rng = np.random.default_rng(0)
+        steps = [{"n": n, "n_own": min(n, fx.MAX_OWN) // 2 + 1, "ent": (0.1 * rng.random((n, fx.F))).astype(np.float32),
+                  "type": rng.integers(0, net.config["n_types"], n), "cur": rng.integers(0, net.config["n_cur"], n),
+                  "glob": (0.1 * rng.standard_normal(G)).astype(np.float32), "avail": None,
+                  "h": (0.1 * rng.standard_normal(d)).astype(np.float32) if d else None, "shared_noise": k % 2 == 1}
+                 for k, n in enumerate((E, max(2, E // 2), max(2, E // 3)))]
+        x = blank_rows(net, len(steps), E)
+        pack_rows(net, x, steps, E)
+        x = x.to(self.device)
+        flags = {"explore": True} if self.explore else {}
+
+        def call(m):
+            gen = torch.Generator(device=self.device)
+            gen.manual_seed(1234)
+            with matmul_precision(self.tf32):
+                return packed_call(m, x, G, NO, d, self.bf16, gen, self.guide, self.mixed, **flags)
+        if self.device.type == "cuda":  # (on the network's capture stream, as its first calls: _graph)
+            stream = self.capture_stream(net)
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream):
+                names, note = castonce.plan(net, call)
+            torch.cuda.current_stream().wait_stream(stream)
+        else:
+            names, note = castonce.plan(net, call)
+        key = arch_key(net.config)
+        if self.plan_notes.get(key) != note:
+            self.plan_notes[key] = note
+            print(f"--infer-bf16-weights: {note} ({net.config.get('layers')} layers, d {net.config.get('d')})", flush=True)
+        return names
+
     def _fn(self, net: FullGameNet):
         """The network's act() from one packed input to one packed output."""
         if net not in self._fns:
+            if self.cast_once and not getattr(net, "_past_slot", False) and not getattr(net, "_cast_once", False):
+                # (--infer-bf16-weights: the current network's own parameters made bf16 before its first call, so before
+                # its graphs; a reload's fp32 weights are copied into them, rounded as autocast rounds them. A past
+                # snapshot slot's: PastNet's, views of its bf16 flat)
+                from . import castonce
+                castonce.to_bf16(net, self.bf16_plan(net))
+                net._cast_once = True
             G, NO, d = net.config["G"], net.config["n_orders"], net.config["d"] if net.memory else 0
             ref = weakref.ref(net)  # (not the network itself: the entry would keep it alive)
             bf16, gen, guided, mixed, explore = self.bf16, self.generator, self.guide, self.mixed, self.explore
@@ -734,23 +787,27 @@ class RemoteInference:
 FLAT_ALIGN = 128  # (floats: 512 bytes, the CUDA caching allocator's own alignment, as separate tensors' would be)
 
 
-def flat_layout(params) -> tuple[list[int], int]:
-    """Each parameter's offset in a slot's flat weights (PastNet), each at a FLAT_ALIGN boundary, and the total. Packed
-    end to end, every parameter after the order head's odd-sized bias (519 classes in fgself-194) sat 12 bytes off a
-    16-byte boundary: 20 of the 102 (the target heads' query, key, point and embedding weights)."""
+def flat_layout(params, align: int = FLAT_ALIGN) -> tuple[list[int], int]:
+    """Each parameter's offset in a slot's flat weights (PastNet), each at an `align` boundary (elements), and the total.
+    Packed end to end, every parameter after the order head's odd-sized bias (519 classes in fgself-194) sat 12 bytes off
+    a 16-byte boundary: 20 of the 102 (the target heads' query, key, point and embedding weights)."""
     offsets, at = [], 0
     for q in params:
         offsets.append(at)
-        at += -(-q.numel() // FLAT_ALIGN) * FLAT_ALIGN
+        at += -(-q.numel() // align) * align
     return offsets, at
 
 
-def pack_flat(params) -> torch.Tensor:
+def pack_flat(params, dtype: torch.dtype | None = None) -> torch.Tensor:
     """The parameters in one flat tensor laid out as flat_layout (zeros between them), on their device: a slot's own
-    weights, and the snapshot weights copied into a slot (PastNet; NativeServer's, which the C++ loop copies)."""
+    weights, and the snapshot weights copied into a slot (PastNet; NativeServer's, which the C++ loop copies). `dtype`
+    (None: the first parameter's): bf16, a slot's bf16 weights (--infer-bf16-weights, castonce.py), each copied in with
+    the rounding autocast's cast gives, at 512-byte boundaries as the fp32 flat's."""
     params = list(params)
-    offsets, total = flat_layout(params)
-    flat = torch.zeros(total, dtype=params[0].dtype, device=params[0].device)
+    dtype = params[0].dtype if dtype is None else dtype
+    align = FLAT_ALIGN * 4 // torch.empty((), dtype=dtype).element_size()
+    offsets, total = flat_layout(params, align)
+    flat = torch.zeros(total, dtype=dtype, device=params[0].device)
     for q, at in zip(params, offsets):
         flat[at:at + q.numel()].copy_(q.data.reshape(-1))
     return flat
@@ -764,11 +821,48 @@ class PastNet:
     (Compiled per snapshot, every new league member stalled all the games for 25-50 s: four shapes to
     compile, every 20 updates.)"""
 
-    def __init__(self, device, slots: int = 1):
+    def __init__(self, device, slots: int = 1, planner: Callable | None = None):
+        """`planner` (--infer-bf16-weights; Inference.bf16_plan): a network -> the names of its parameters a slot keeps
+        as bf16 (castonce.py), asked once per architecture with a slot's fresh network; None: every weight fp32, as
+        before."""
         self.device, self.slots = device, slots
         self.hosts: dict[tuple, list] = {}  # (architecture, slot) -> [network, its flat weights, its buffers, the snapshot loaded]
         self.flats = weakref.WeakKeyDictionary()  # snapshot network -> (its weights, flat; its buffers)
         self.holding: dict[int, str] = {}  # slot -> the snapshot it holds
+        self.planner = planner
+        self.plans: dict[str, tuple[str, ...]] = {}  # architecture -> its parameters kept as bf16 (none: empty)
+        self.halves: dict[tuple, torch.Tensor] = {}  # (architecture, slot) -> the slot's bf16 flat (with a plan)
+
+    def plan(self, arch: str, net: FullGameNet | None = None) -> tuple[str, ...]:
+        """The architecture's parameters a slot keeps as bf16 (asked of the planner with `net`, a fresh fp32 network of
+        it, the first time)."""
+        if arch not in self.plans:
+            self.plans[arch] = tuple(self.planner(net)) if self.planner is not None and net is not None else ()
+        return self.plans[arch]
+
+    def split(self, arch: str, net: FullGameNet) -> tuple[list, list]:
+        """`net`'s parameters as a slot of `arch` holds them: (those in its fp32 flat, those in its bf16 flat)."""
+        keep = set(self.plans.get(arch, ()))
+        named = list(net.named_parameters())
+        return [p for n, p in named if n not in keep], [p for n, p in named if n in keep]
+
+    def pack(self, src: FullGameNet) -> list[torch.Tensor]:
+        """A snapshot's weights as a slot of its architecture holds them, the flats copied into the slot's: [its fp32
+        flat] (pack_flat), or with a plan [the other parameters' fp32 flat, the planned ones' bf16 flat]. Its
+        architecture's plan must be made (a slot of it made: get)."""
+        arch = arch_key(src.config)
+        if not self.plans.get(arch):
+            return [pack_flat(src.parameters(), torch.float32)]
+        rest, half = self.split(arch, src)
+        return [pack_flat(rest, torch.float32), pack_flat(half, torch.bfloat16)]
+
+    def dst(self, arch: str, slot: int) -> list[tuple[int, int]]:
+        """A slot's places as the C++ loop copies a snapshot into them (NativeServer: in the order of pack()'s flats and
+        then the buffers, the snapshot's own): [(address, bytes)]."""
+        net, mine, buffers, _ = self.hosts[(arch, slot)]
+        flats = [mine] + ([self.halves[(arch, slot)]] if (arch, slot) in self.halves else [])
+        return [(f.data_ptr(), f.numel() * f.element_size()) for f in flats] + \
+            [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers]
 
     def slot(self, key: str, taken: set) -> int:
         """A slot for this snapshot in a round (`taken`: the round's slots so far): the one that holds
@@ -784,21 +878,30 @@ class PastNet:
 
     @torch.no_grad()
     def get(self, key: str, src: FullGameNet, slot: int = 0) -> FullGameNet:
-        if src not in self.flats:
-            self.flats[src] = (pack_flat(src.parameters()), list(src.buffers()), arch_key(src.config))
-        flat, buffers, arch = self.flats[src]
+        arch = arch_key(src.config)
         self.holding[slot] = key
         host = self.hosts.get((arch, slot))
         if host is None:
             net = FullGameNet(**src.config).to(self.device).eval()
             net.load_state_dict(src.state_dict())
-            params = list(net.parameters())
-            mine = pack_flat(params)
-            for p, at in zip(params, flat_layout(params)[0]):
+            self.plan(arch, net)  # (--infer-bf16-weights: on the fresh fp32 network, before its weights move)
+            rest, half = self.split(arch, net)
+            mine = pack_flat(rest, torch.float32)
+            for p, at in zip(rest, flat_layout(rest)[0]):
                 p.data = mine[at:at + p.numel()].view(p.shape)
+            if half:  # (the planned parameters: views of a bf16 flat, read by the calls as autocast's casts were)
+                mine16 = self.halves[(arch, slot)] = pack_flat(half, torch.bfloat16)
+                for p, at in zip(half, flat_layout(half, FLAT_ALIGN * 2)[0]):
+                    p.data = mine16[at:at + p.numel()].view(p.shape)
+            net._past_slot = True  # (Inference leaves a slot's weights to it)
             host = self.hosts[(arch, slot)] = [net, mine, list(net.buffers()), key]
+        if src not in self.flats:
+            self.flats[src] = (self.pack(src), list(src.buffers()), arch)
+        flats, buffers, _ = self.flats[src]
         if host[3] != key:
-            host[1].copy_(flat)
+            host[1].copy_(flats[0])
+            if len(flats) > 1:
+                self.halves[(arch, slot)].copy_(flats[1])
             for mine, theirs in zip(host[2], buffers):
                 mine.copy_(theirs)
             host[3] = key
@@ -937,16 +1040,17 @@ def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> Non
     shared = SharedRows(*cfg["shared_rows"]) if cfg.get("shared_rows") else None
     fuse = bool(cfg.get("infer_fuse", 0))
     prec = precision_flags(cfg.get("infer_precision"))  # (--infer-precision)
+    cast_once = bool(cfg.get("infer_bf16_weights", 0))  # (--infer-bf16-weights: castonce.py)
     infer = Inference(nets, device, top, cfg["compile"], buckets=infer_rows(cfg.get("infer_rows"), top),
                       thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), shared=shared, fuse=fuse,
                       generator=generator, capture_mode=mode, pools=int(cfg.get("graph_pools", 1)),
-                      explore=bool(cfg.get("explore_bias")), **prec)  # (--explore-bias: the learner's rows' bias)
+                      explore=bool(cfg.get("explore_bias")), cast_once=cast_once, **prec)  # (--explore-bias: the learner's rows' bias)
     prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
     past = Inference(nets, device, prows[-1], cfg["compile"], buckets=prows, thread=False,
                      entities=tuple(cfg.get("infer_past_entities", (64,))),
                      shared=shared, fuse=fuse, generator=generator, capture_mode=mode,  # past snapshots: few calls
-                     pools=int(cfg.get("graph_pools", 1)), **prec)
-    swap = PastNet(device, slots=cfg.get("infer_past_slots", 1))
+                     pools=int(cfg.get("graph_pools", 1)), cast_once=cast_once, **prec)
+    swap = PastNet(device, slots=cfg.get("infer_past_slots", 1), planner=past.bf16_plan if past.cast_once else None)
     streams = {} if cfg.get("infer_streams", 0) else None
     if in_thread and device.type == "cuda" and cfg.get("compile", True):
         t0 = time.time()
@@ -7069,6 +7173,11 @@ def main(argv: list[str] | None = None) -> int:
                                                                   "side by side, a CUDA stream each")
     ap.add_argument("--infer-past-slots", type=int, default=4, help="past snapshots a round runs side by side "
                                                                      "(a network copy each)")
+    ap.add_argument("--infer-bf16-weights", type=int, default=0, help="with --infer-precision bf16 or bf16-mixed: the "
+                    "inference calls' weights that only reach bf16 operations kept as bf16, cast once when they change "
+                    "(a reload, a snapshot copied into a slot) instead of in every call (castonce.py: fgself-288's network "
+                    "cast 45 weight matrices, 4.7M numbers, in each of its ~800 calls a second, a kernel each). The same "
+                    "answers bit for bit (checked per architecture at the start); 0: off, as before")
     ap.add_argument("--update-label-rows", type=int, default=0, help="the CUDA-graph update runs the labels' target heads "
                     "(distill_loss: the pointer, x and y given the teacher's orders) on a minibatch's labelled steps alone "
                     "when at most this many of its steps have labels (else on all, as before): the same losses in another "
@@ -7442,6 +7551,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.infer_past_stack:  # (the stacks are the C++ loop's: NativeServer)
         if args.infer_past_stack < 0 or not (args.central_inference and args.infer_native):
             raise SystemExit("--infer-past-stack: a number of slots, with --central-inference 1 --infer-native 1")
+        if args.infer_bf16_weights:
+            raise SystemExit("--infer-bf16-weights: the past snapshots' slots (PastNet), not --infer-past-stack's stacks")
         from .paststack import stack_rows
         stack_rows(args.infer_past_stack_rows, 16)
     infer_rows(args.infer_rows, 64)  # (likewise: before the games start)
@@ -7747,7 +7858,7 @@ def main(argv: list[str] | None = None) -> int:
            "infer_rows": list(infer_rows(args.infer_rows, 64)), "infer_precision": args.infer_precision,
            "infer_past_slots": args.infer_past_slots, "infer_past_period": args.infer_past_period_ms / 1000.0,
            "infer_past_stack": args.infer_past_stack, "infer_past_stack_rows": args.infer_past_stack_rows,
-           "graph_pools": args.graph_pools,
+           "graph_pools": args.graph_pools, "infer_bf16_weights": args.infer_bf16_weights,
            "game_nice": args.game_nice, "pairs": args.pairs,
            "exploiter_share": args.exploiter_share, "float_penalty": args.float_penalty,
            "infer_period": args.infer_period_ms / 1000.0,

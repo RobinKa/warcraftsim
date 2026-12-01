@@ -138,17 +138,25 @@ class NativeServer:
         # (--graph-pools 1: each network's graphs in one memory pool: the loop replays a network's calls on its group's
         # stream, one after the other)
         pools = int(cfg.get("graph_pools", 1))
+        # (--infer-bf16-weights: the weights that only reach bf16 operations kept as bf16, castonce.py: the current
+        # network's own parameters, a past slot's a bf16 flat beside its fp32 one; the snapshots packed alike, so a swap
+        # copies both flats)
+        cast_once = bool(cfg.get("infer_bf16_weights", 0))
+        if cast_once and int(cfg.get("infer_past_stack", 0) or 0):
+            raise ValueError("--infer-bf16-weights: the past snapshots' slots, not --infer-past-stack's stacks")
         self.infer = Inference(self.nets, device, top, True, buckets=infer_rows(cfg.get("infer_rows"), top),
                                thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), fuse=fuse,
                                generator=self.generator, capture_mode="thread_local", pools=pools,
-                               explore=bool(cfg.get("explore_bias")), **prec)
+                               explore=bool(cfg.get("explore_bias")), cast_once=cast_once, **prec)
         # (--explore-bias: the current network's graphs decode a learner's biased rows' avail numbers, explore.encode; the
         # loop copies a row's avail as it is, so its rows and widths are as before. The past snapshots' graphs: without)
         prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
         self.past = Inference(self.nets, device, prows[-1], True, buckets=prows, thread=False,
                               entities=tuple(cfg.get("infer_past_entities", (64,))), fuse=fuse,
-                              generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
-        self.swap = PastNet(device, slots=cfg.get("infer_past_slots", 1))
+                              generator=self.generator, capture_mode="thread_local", pools=pools, cast_once=cast_once,
+                              **prec)
+        self.swap = PastNet(device, slots=cfg.get("infer_past_slots", 1),
+                            planner=self.past.bf16_plan if self.past.cast_once else None)
         t0 = time.time()
         league = Path(cfg["run_dir"]) / "league.json"
         keys = [m["path"] for m in json.loads(league.read_text()).get("members", []) if m.get("path")] if league.exists() else []
@@ -166,8 +174,8 @@ class NativeServer:
               + (f" ({len(self.stacks)} architectures' past snapshots in stacks of {self.stack})" if self.stack else ""),
               flush=True)
         self.arch_ids: dict[str, int] = {}
-        self.kept: dict[str, tuple] = {}  # past snapshots' weights the loop copies from (kept alive here): (flat,
-        # buffers, architecture)
+        self.kept: dict[str, tuple] = {}  # past snapshots' weights the loop copies from (kept alive here): (flats:
+        # PastNet.pack's, buffers, architecture)
         self.keep_gpu = KEEP_ON_GPU
         self.stats_path = Path(cfg["run_dir"]) / "inference.jsonl"
         self.loop = self._build()
@@ -220,8 +228,7 @@ class NativeServer:
                 loop.add_live_shape(B, E, x.shape[1], out.shape[1], graph, x.data_ptr(), out.data_ptr())
         for (arch, slot), (slot_net, flat, buffers, _) in sorted(self.swap.hosts.items(), key=lambda kv: (kv[0][0], kv[0][1])):
             a = self.arch_ids.setdefault(arch, len(self.arch_ids))
-            dst = [(flat.data_ptr(), flat.numel() * flat.element_size())] + \
-                  [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers]
+            dst = self.swap.dst(arch, slot)  # (its fp32 flat, with --infer-bf16-weights its bf16 flat, its buffers)
             k = loop.add_slot(a, self.past.max_batch, list(self.past.buckets), list(self.past.entities), dst,
                               self._stream())
             assert k == slot, (k, slot)
@@ -252,13 +259,14 @@ class NativeServer:
         return int(self.nets.version)
 
     def _pack(self, key: str) -> tuple:
-        """A past snapshot's weights as the loop copies them into a slot (kept here): (flat, buffers, architecture).
-        The network loaded for it is not kept (Nets' cache of snapshots: popped), only its flat weights and buffers."""
+        """A past snapshot's weights as the loop copies them into a slot (kept here): (flats, buffers, architecture).
+        The network loaded for it is not kept (Nets' cache of snapshots: popped), only its flat weights and buffers.
+        The flats as its architecture's slots hold them (PastNet.pack: one fp32 flat; with --infer-bf16-weights the
+        other parameters' fp32 flat and the bf16 one)."""
         if key not in self.kept:
             src = self.nets.get(key)
-            from .selfplay import pack_flat
-            flat = pack_flat(src.parameters())  # (laid out as the slots' own: PastNet, flat_layout)
-            self.kept[key] = (flat, list(src.buffers()), arch_key(src.config))
+            flats = self.swap.pack(src)  # (laid out as the slots' own: PastNet, flat_layout)
+            self.kept[key] = (flats, list(src.buffers()), arch_key(src.config))
             self.nets.snapshots.pop(key, None)
         return self.kept[key]
 
@@ -275,13 +283,13 @@ class NativeServer:
         return stale
 
     def _snapshot(self, key: str):  # (from the loop's thread: a past snapshot it has not seen yet, or one it forgot)
-        flat, buffers, arch = self._pack(key)
+        flats, buffers, arch = self._pack(key)
         forget = self._drop_stale(key)
         if torch.device(self.device).type == "cuda":
             torch.cuda.current_stream().synchronize()  # (made before the loop's streams copy from them)
         if arch not in self.arch_ids:
             raise RuntimeError(f"a past snapshot of an architecture without slots: {key}")
-        return self.arch_ids[arch], [(flat.data_ptr(), flat.numel() * flat.element_size())] + \
+        return self.arch_ids[arch], [(f.data_ptr(), f.numel() * f.element_size()) for f in flats] + \
             [(b.data_ptr(), b.numel() * b.element_size()) for b in buffers], forget
 
     def _stats(self, s: dict) -> None:
