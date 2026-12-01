@@ -4896,11 +4896,13 @@ def belief_shares(args, update: int, belief_from: int, *nets) -> None:
 
 def belief_loss(net: FullGameNet, ev: dict, glob: torch.Tensor, valid: torch.Tensor | None = None) -> tuple:
     """--belief: the head's mean squared error on the privileged block's hidden part (features.BELIEF_SLICES: the
-    opponent's resources and its side's units, the block's own scales ~0-1) over the steps with units, and its
-    explained variance in the batch (1 - the error over the labels' variance; static shapes, no syncs): (the loss, the
-    statistics)."""
+    opponent's resources and its side's units) over the steps with units, and its explained variance in the batch (1 -
+    the error over the labels' variance; static shapes, no syncs): (the loss, the statistics). The labels through asinh:
+    the block's scales are ~0-1 early, but a banked 8,000 gold is 8 and a late army's hit points 5-10, and on the raw
+    numbers one late game's batch had 17x the loss of the one before and the head's gradient alone passed the clip
+    (fgself-289's first launch: grad_norm 1.15 against 0.14)."""
     p = glob[..., glob.shape[-1] - net.priv:].float()
-    y = torch.cat([p[..., a:b] for a, b in fx.BELIEF_SLICES], -1)
+    y = torch.asinh(torch.cat([p[..., a:b] for a, b in fx.BELIEF_SLICES], -1))
     se = (ev["belief"].float() - y) ** 2
     w = valid.float()[:, None] if valid is not None else torch.ones_like(se[:, :1])
     n = w.sum().clamp(min=1)
@@ -7006,8 +7008,10 @@ def main(argv: list[str] | None = None) -> int:
                     "predicts the privileged block's hidden part (the opponent's resources and units, features."
                     "BELIEF_SLICES) by mean squared error; every network the run loads gets the head (new weights), "
                     "the games never read it (train.jsonl belief/loss, belief/ev). 0: off")
-    ap.add_argument("--belief-trunk", type=float, default=0.1, help="--belief: the share of the head's gradient the "
-                    "trunk (the transformer, the memory) gets after the warm-up; the head itself the whole")
+    ap.add_argument("--belief-trunk", type=float, default=1.0, help="--belief: the share of the head's gradient the "
+                    "trunk (the transformer, the memory) gets after the warm-up; the head itself the whole. The trunk's "
+                    "weight is --belief times it; Adam steps the head alike at any --belief, but the head's gradient "
+                    "counts in the update's clipped norm: keep --belief small (0.1) rather than this share")
     ap.add_argument("--belief-warmup", type=int, default=100, help="--belief: this launch's first updates the head "
                     "alone learns (the trunk's share 0)")
     ap.add_argument("--update-pause-ms", type=float, default=0.0, help="after each minibatch of the CUDA-graph update, "

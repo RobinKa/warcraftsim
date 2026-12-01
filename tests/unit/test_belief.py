@@ -71,7 +71,7 @@ def ev_of(net, s) -> dict:
 
 def labels(glob: torch.Tensor) -> torch.Tensor:
     p = glob[..., G - PRIV:]
-    return torch.cat([p[..., 0:5], p[..., 14:23]], -1)
+    return torch.asinh(torch.cat([p[..., 0:5], p[..., 14:23]], -1))  # (the loss's scale: asinh)
 
 
 def test_slices_are_the_hidden_part():
@@ -97,6 +97,10 @@ def test_loss_and_explained_variance():
     off = {"belief": torch.cat([y[:6], y[6:] + 5.0])}
     loss, _ = belief_loss(net, off, glob, valid)
     assert float(loss) == 0
+    big = glob.clone()
+    big[:, G - PRIV] = 8.0  # (8,000 gold banked: asinh 2.78, the loss bounded where the raw square was 64)
+    loss, _ = belief_loss(net, {"belief": torch.zeros_like(y)}, big)
+    assert float(loss) < 1.0
 
 
 def test_trunk_share_of_the_gradient():
