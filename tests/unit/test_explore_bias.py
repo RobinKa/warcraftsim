@@ -94,6 +94,29 @@ def test_groups_of_a_vocabularys_classes():
     assert [i for i in range(len(heroes)) if heroes[i]] == [1 + list(want).index(("Hamg", fx.IMMEDIATE))]
 
 
+def test_a_dead_heros_revival_is_unbiased():
+    """A dead hero's own classes (its altar train, a tavern hero's hire: play.BCAgent sends either as its revival) at 0
+    while it lies dead (View.dead_heroes), the rest of the step's vector as drawn; the drawn vectors never changed (bug
+    finder 17: the hero draw had leaned every revival of the side's first hero)."""
+    orders = [[code("Hamg"), fx.IMMEDIATE], [code("Hpal"), fx.IMMEDIATE], [code("Nalc"), fx.UNIT],
+              [code("Nalc"), fx.IMMEDIATE], [code("Rhme"), fx.IMMEDIATE], [code("hkee"), fx.IMMEDIATE]]
+    vocab = {"orders": orders}
+    heroes = X.hero_classes(vocab)
+    assert heroes == {code("Hamg"): [1], code("Hpal"): [2], code("Nalc"): [3]}  # (Nalc immediate: no hero class)
+    groups = X.class_groups(vocab)
+    b = {g: 0.0 for g in X.GROUPS}
+    b.update(hero=-1.5, research=0.7, tier=1.1)
+    pair = (X.class_bias(groups, b, X.altar_hero_classes(vocab)), X.class_bias(groups, b))
+    keep = [p.copy() for p in pair]
+    assert X.step_bias(pair, True) is pair[0] and X.step_bias(pair, False, (), heroes) is pair[1]
+    got = X.step_bias(pair, False, {code("Hamg"): 77}, heroes)  # (the archmage dead: its revival unbiased)
+    assert got.tolist() == pytest.approx([0, 0, -1.5, -1.5, 0, 0.7, 1.1])
+    got = X.step_bias(pair, True, [code("Nalc")], heroes)  # (a dead tavern hero: its hire's class, the revival)
+    assert got.tolist() == pytest.approx([0, 0, 0, 0, 0, 0.7, 1.1])
+    assert X.step_bias(pair, False, [code("hpea")], heroes) is pair[1]  # (no hero class: as drawn)
+    assert all(np.array_equal(p, k) for p, k in zip(pair, keep))
+
+
 def test_class_bias_only_its_groups():
     groups = np.array([-1, 0, 1, -1, 5, 5, 6, 2], np.int8)
     b = {g: float(i + 1) for i, g in enumerate(X.GROUPS)}
@@ -137,7 +160,10 @@ def test_play_one_draws_for_the_learners_side_alone():
     assert at > body.index('if cfg.get("late_z"):') and at > body.index('elif scenario == "base2":')
     assert at < body.index("while True:")
     assert "explore[side] = (" in body and body.count("explore[") == 2  # (set for side, read per step)
-    assert 'sts[s]["explore"] = explore[s][0 if getattr(bots[s].view, "free_hero", False) else 1]' in body
+    call = ' '.join(body[body.index('sts[s]["explore"] = '):].split(")")[0:3])
+    assert 'xplore.step_bias(explore[s], getattr(view, "free_hero", False' in call
+    assert 'getattr(view, "dead_heroes", None' in call and "explore_heroes" in body
+    assert "explore_heroes = xplore.hero_classes(vocab) if explore else None" in body
     assert 'if s in explore:' in body
     assert '**({"explore_bias": xplore.episode_value(explore_b)} if explore_ok else {})' in body
     assert "random.random() < cfg[\"explore_bias\"][0]" in body  # (no draw at all with the flag off: explore_ok first)

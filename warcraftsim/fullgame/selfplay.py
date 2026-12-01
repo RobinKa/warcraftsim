@@ -3150,6 +3150,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         groups = xplore.class_groups(vocab)
         explore[side] = (xplore.class_bias(groups, explore_b, xplore.altar_hero_classes(vocab)),
                          xplore.class_bias(groups, explore_b))
+    explore_heroes = xplore.hero_classes(vocab) if explore else None  # (a dead hero's revival: unbiased, step_bias)
     values, scale = worker_valued(cfg["values"], cfg.get("worker_value", 1.0)), cfg["shaping_scale"]  # (--worker-value)
     shaping = opp.get("shaping", cfg["shaping"])  # (the potential goes back to 0 with the weight it was paid with)
     # (--research-value: a late start's research levels, set up with no event, count as its placed units do)
@@ -3236,8 +3237,10 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
                 sts[s]["shared_noise"] = True
             if opp.get("eval_key") == "current+zg" and s == side and s in zs:  # (--eval-guide)
                 sts[s]["guide"] = cfg["eval_guide"]
-            if s in explore:  # (--explore-bias: the altar heroes' bias once the side has a hero, View.free_hero)
-                sts[s]["explore"] = explore[s][0 if getattr(bots[s].view, "free_hero", False) else 1]
+            if s in explore:  # (--explore-bias: the altar heroes' bias once the side has a hero, View.free_hero; a
+                view = bots[s].view  # dead hero's revival none)
+                sts[s]["explore"] = xplore.step_bias(explore[s], getattr(view, "free_hero", False),
+                                                     getattr(view, "dead_heroes", None) or (), explore_heroes)
         results = infer.request([(keys[s], sts[s]) for s in live]) if live and not replaying else []
         spans = {}
         for s, res in zip(live, results):
