@@ -197,3 +197,147 @@ same way, and the randomized estimate is about half the regression's.
 
 Each fork and burst resolves about ±20 Elo, so a hyperparameter has to be worth more than that to show. Only λ, and
 perhaps γ, have a mechanism that points at where the losses are.
+
+## Deeper breakdowns (the same evening, the user's request)
+
+These use every burst game since burst-260: 29 policies and about 20,000 games.
+
+* **`bygames.py`** turns them into one row per rated side.
+* **`race_ratings.py`** fits Bradley-Terry with each policy split by the race it played (policy|race against
+  opponent|race or the AI rung).
+* **`residuals.py`** scores each game against the expectation from that fit, so any attribute's groups get an
+  Elo-equivalent: 173.7 × the group's residual over its Σ p(1-p).
+
+### 1. Policies trade races against each other: race experts are worth about +39
+
+**How much policies differ by race.** Each policy's rating as a race, minus its own mean over the four races, varies
+from policy to policy. Measured as a true SD, after removing noise of about 27-31:
+
+| race | true SD |
+|---|---|
+| orc | 61 |
+| undead | 58 |
+| human | 50 |
+| night elf | 26 |
+
+The pooled ratings of the top 10 sit within 17 of each other, so the pooled rating hides trade-offs of ±50-60 a race.
+
+**The best policy per race, shrunk:**
+
+| race | best policy | its rating | 269's EMA |
+|---|---|---|---|
+| human | 269's EMA, about the best | | 1,880 |
+| orc | 252's 17-27M average | | 1,812 |
+| undead | 288's EMA | 2,142 | 2,064 |
+| night elf | 261's 17-27M average | | 1,913 |
+
+**A mixture picking each race's best**, weighted by race as 269's games are:
+
+* +45 Elo in sample.
+* **+39 held out** (`race_experts_cv.py`: choose on a random half of the games, score on the other half; 8 splits, SD
+  25).
+
+| race | held-out gain | stability across splits |
+|---|---|---|
+| undead | +78 | 7 of 8 splits |
+| night elf | +45 | |
+| orc | +30 | noisy |
+| human | +4 | |
+
+**What it means.** This is the race interference the robotics note's idea 5 asked about. It is measured here without a
+gradient probe. The two ways to use it:
+
+* **A race router:** the agent loads the race's best network at the game's start. Bursts and games need a composite
+  policy for it.
+* **Distillation into one network:** a KL to each race's expert on that race's steps.
+
+### 2. The first hero is a large, almost randomized lever: about +37
+
+The policy samples its first hero in the game's first minute, before anything has happened. The residuals by the only
+hero trained (single-hero games are 97-99% of human, orc and night elf games) are consistent:
+
+* within each matchup;
+* in 269's lineage and in the policies before it.
+
+| race | hero | Elo-equivalent | ±se |
+|---|---|---|---|
+| orc | Far Seer (74% of picks) | +101 | 7 |
+| orc | Tauren Chieftain | -189 | 15 |
+| orc | Blademaster | -240 | 17 |
+| human | Archmage (70%) | +60 | 7 |
+| human | Paladin | -72 | 15 |
+| human | Mountain King | -87 | 15 |
+| night elf | Priestess of the Moon | +56 | 10 |
+| night elf | Demon Hunter | +19 | 11 |
+| night elf | Keeper of the Grove | -70 | 10 |
+
+**The worst cell:** orc against night elf scores 0.51 with the Far Seer, 0.10 with the Tauren Chieftain and 0.15 with
+the Blademaster.
+
+**Undead.** Undead single-hero games all sit low (-65 to -93), and 2-3 heroes do better (+26 and +93). But the hero
+count is confounded with length.
+
+**What the best hero per matchup would be worth**, each hero's residual shrunk toward 0:
+
+| race | gain |
+|---|---|
+| orc | +52 |
+| night elf | +48 |
+| human | +28 |
+| undead | +20 |
+| **pooled** | **+37** |
+
+**How the two levers overlap.** Partly, on orc: a policy's Far Seer share correlates +0.60 with its orc rating (+566
+Elo per 1.0 of share). For human the link is weak (+0.24); for night elf there is none (-0.16).
+
+`--first-hero-weights` (236: Far Seer and Archmage 4×) changed only the teacher's draws. The policy itself still picks a
+losing hero in 26-30% of orc and human games.
+
+### 3. How the games are lost (269's lineage, 8,810 burst games)
+
+**Against peers.**
+
+* **Losses under 15 minutes** come from being out-mined, by 10% or more of gold mined: 84-93% of them.
+* **15-25 minutes:** 55% out-mined, 41% at level gold.
+* **25+ minutes:** 448 of 1,260 games are ties (36%), and the losses there are mostly at level gold (66%).
+
+Long games at their end, medians, ours | the opponent's:
+
+| | unit kinds | research | expansions | creeps |
+|---|---|---|---|---|
+| long wins | 2 \| 1 | 2 \| 1 | 0 | 0 |
+| long losses | 1 \| 2 | 1 \| 2 | 0 | 0 |
+
+The winner of a long game is the side that teched one step further.
+
+**Against insane (full).** Scored by the AI's race and the game's length:
+
+| AI's race | under 15 min | 15-25 min | 25+ min |
+|---|---|---|---|
+| human | 0.97-0.99 | 0.81 | 0.05 |
+| orc | 1.00 | 0.95 | 0.37 |
+| undead | 0.99-1.00 | 0.56 | 0.17 |
+| night elf | 0.98 | 0.66 | **0.00 of 46** |
+
+Every loss to insane is out-mined. A long loss, at its end, ours | the AI's:
+
+| gold mined | heroes | research levels | unit kinds | creeps | expansions |
+|---|---|---|---|---|---|
+| 11.9k \| 22.7k | 1 \| 3 | 2 \| 20 | 1 \| 9 | 0 \| 17 | 0 \| 1 |
+
+The policy wins by minute 15 or not at all. Its late game is the early game prolonged: one hero, one unit kind, no
+creeping, no expansion.
+
+### What this changes in the plan
+
+1. **The hero-pick rule** is the cheapest large lever. A mask at the altar allows only the matchup's best first hero,
+   as a rule like the econ masks.
+   * **First test, no training:** a paired burst of 269's EMA with and without the rule. Expected about +37; the
+     probe resolves about ±20.
+   * Then train with it, so the play after the pick adapts.
+2. **A race router**, expected about +39 held out, with some overlap with 1 on orc.
+   * **Test:** a composite policy in a burst (human 269's EMA, orc 252's 17-27M average, undead 288's EMA, night elf
+     261's 17-27M average).
+   * **If it holds:** distill it into one network, or train race-routed feed-forward experts (robotics idea 5).
+3. **Judge every lever on the long games too.** The long game against insane night elf and human is lost outright.
+   Hero development, research and λ (above) aim there.
