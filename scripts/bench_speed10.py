@@ -2,8 +2,8 @@
 
     python3 scripts/bench_speed10.py flops   --run runs/fgself-271            # (CPU, meta tensors: FLOPs by part)
     python3 scripts/bench_speed10.py update  --run runs/fgself-271 [--profile 25] [--variants "base:;aligned:update_widths=32|40|48|56|63|80|96|127;labelrows:update_label_rows=32"]
-    python3 scripts/bench_speed10.py past    --run runs/fgself-271 [--slots 10 --stack-rows 1,2,4]
-    python3 scripts/bench_speed10.py buckets --run runs/fgself-271 [--sets "32,48,64,96;31,47,63,95,127;32,48,64,96,112"]
+    python3 scripts/bench_speed10.py past    --run runs/fgself-271 [--slots 10 --stack-rows 1,2,4] [--paths unbatched,bf16w]
+    python3 scripts/bench_speed10.py buckets --run runs/fgself-271 [--sets "32,48,64,96;31,47,63,95,127;32,48,64,96,112"] [--bf16-weights]
     python3 scripts/bench_speed10.py concurrent --run runs/fgself-271 [--seconds 60]
 
 update: the learner's update (selfplay.GraphedUpdate, the run's settings: minibatch, sequences, epochs, bf16, the
@@ -16,10 +16,14 @@ past: a round's past-snapshot calls, as the C++ loop makes them: --infer-past-sl
 on its slot's stream, rows padded to 4 or 16) against --infer-past-stack (one stacked call; paststack.PastStack). Rounds
 drawn as the run's: ~6 snapshots of 1-4 rows, entity counts from its inference.jsonl, --snapshots distinct snapshots
 over --slots slots (swaps as in the run). Prints ms a round (wall and GPU), past calls a second each could serve, and
-the two paths' values and entropies on the same rows (they must agree to bf16-mixed's rounding).
+the two paths' values and entropies on the same rows (they must agree to bf16-mixed's rounding). Path bf16w: the
+per-slot calls with --infer-bf16-weights (castonce.py: the weight matrices kept as bf16, not cast in every call); its
+answers must equal the unbatched path's bit for bit (orders, targets, points, log-probabilities, value, entropy: the same
+random draws, the generator seeded alike before each path's timed rounds).
 
 buckets: the current network's calls per (rows, entities) shape, replayed alone; with the run's inference.jsonl
-histograms (calls by rows, by widest entity count) the GPU ms a second each --infer-entities set would cost.
+histograms (calls by rows, by widest entity count) the GPU ms a second each --infer-entities set would cost. With
+--bf16-weights each shape also with --infer-bf16-weights (a copy of the network), its answers bit for bit the same.
 
 concurrent: an update loop and a past-round loop at once (two threads; the past rounds on high-priority streams as the
 loop's): updates a second and rounds a second, unbatched against stacked.
@@ -345,11 +349,13 @@ def snapshots(net: FullGameNet, n: int, device) -> dict[str, FullGameNet]:
 class Unbatched:
     """--infer-past-slots: a call per snapshot on its slot's stream, as the C++ loop (and launch_round) makes it."""
 
-    def __init__(self, net, snaps, slots: int, entities, prec: dict, device, gen, priority: int = 0):
+    def __init__(self, net, snaps, slots: int, entities, prec: dict, device, gen, priority: int = 0,
+                 cast_once: bool = False):
         self.snaps, self.device = snaps, device
-        self.swap = S.PastNet(device, slots=slots)
         self.past = S.Inference(None, device, 16, True, buckets=(4, 16), thread=False, entities=tuple(entities),
-                                fuse=True, generator=gen, capture_mode="global", **prec)
+                                fuse=True, generator=gen, capture_mode="global", cast_once=cast_once, **prec)
+        # (--infer-bf16-weights: each slot's weight matrices views of a bf16 flat, the snapshots packed alike)
+        self.swap = S.PastNet(device, slots=slots, planner=self.past.bf16_plan if self.past.cast_once else None)
         self.streams = [torch.cuda.Stream(device=device, priority=priority) for _ in range(slots)]
         first = next(iter(snaps.values()))
         for k in range(slots):  # (as warm_inference: each slot's graphs)
@@ -389,7 +395,8 @@ class Unbatched:
         out = {}
         for key, a, h in handles:
             for i, r in enumerate(self.past._finish(h)):
-                out[(key, a + i)] = (r["value"], r["entropy"])
+                out[(key, a + i)] = (r["value"], r["entropy"], b"".join(np.ascontiguousarray(r[k]).tobytes()
+                                                                        for k in ("order", "tgt", "bx", "by", "logp")))
         return out
 
 
@@ -473,8 +480,10 @@ def bench_past(a, c: dict, ck: dict, device) -> None:
     gen = torch.Generator(device=device)
     gen.manual_seed(0)
     t0 = time.time()
-    paths = {"unbatched": Unbatched(net, snaps, a.slots, entities, prec, device, gen),
-             "stacked": Stacked(net, snaps, a.slots, stack_rows(a.stack_rows), entities, prec, device, gen)}
+    make = {"unbatched": lambda: Unbatched(net, snaps, a.slots, entities, prec, device, gen),
+            "bf16w": lambda: Unbatched(net, snaps, a.slots, entities, prec, device, gen, cast_once=True),
+            "stacked": lambda: Stacked(net, snaps, a.slots, stack_rows(a.stack_rows), entities, prec, device, gen)}
+    paths = {name: make[name]() for name in a.paths.split(",")}
     print(f"graphs captured in {time.time() - t0:.0f} s; {a.rounds} rounds of ~{a.per_round} snapshots (of {a.snapshots}) "
           f"over {a.slots} slots; the run's past calls {rounds.rate:.0f} a second", flush=True)
     answers = {}
@@ -483,6 +492,7 @@ def bench_past(a, c: dict, ck: dict, device) -> None:
             p.finish(*p.round(rnd))
         torch.cuda.synchronize()
         p.swaps = 0
+        gen.manual_seed(1)  # (each path's timed rounds from the same draws: bf16w against unbatched bit for bit)
         spans, t = [], time.time()
         got = {}
         for rnd in rounds.rounds:
@@ -502,6 +512,14 @@ def bench_past(a, c: dict, ck: dict, device) -> None:
         print(f"{name:9s}: {1000 * wall:6.2f} ms a round (wall, one at a time), GPU span {np.mean(spans):6.2f} ms "
               f"(p90 {np.percentile(spans, 90):.2f}); {calls / wall:6.0f} past calls a second at most; "
               f"{p.swaps / len(rounds.rounds):.2f} swaps a round", flush=True)
+    if "unbatched" in answers and "bf16w" in answers:
+        u, w = answers["unbatched"], answers["bf16w"]
+        common = [k for k in u if k in w]
+        same = sum(u[k][0] == w[k][0] and u[k][1] == w[k][1] and u[k][2] == w[k][2] for k in common)
+        print(f"bf16w against unbatched, {len(common)} rows: {same} bit for bit the same (orders, targets, points, "
+              f"log-probabilities, value, entropy){'' if same == len(common) else ': DIFFERENT'}", flush=True)
+    if "unbatched" not in answers or "stacked" not in answers:
+        return
     u, s_ = answers["unbatched"], answers["stacked"]
     common = [k for k in u if k in s_]
     dv = np.array([abs(u[k][0] - s_[k][0]) for k in common])
@@ -522,8 +540,12 @@ def bench_buckets(a, c: dict, ck: dict, device) -> None:
     gen.manual_seed(0)
     inf = S.Inference(None, device, 64, True, buckets=rows_set, thread=False, entities=tuple(every), fuse=True,
                       generator=gen, capture_mode="global", **prec)
+    # (--bf16-weights: a copy of the network through an Inference with --infer-bf16-weights, its own graphs)
+    net16 = network(ck, device).eval() if a.bf16_weights else None
+    inf16 = S.Inference(None, device, 64, True, buckets=rows_set, thread=False, entities=tuple(every), fuse=True,
+                        generator=gen, capture_mode="global", cast_once=True, **prec) if a.bf16_weights else None
     G = net.config["G"]
-    t = {}
+    t, t16, same = {}, {}, []
     for B in rows_set:
         for E in every:
             dummy = [{"n": E, "n_own": min(E, fx.MAX_OWN) // 2, "ent": np.random.rand(E, fx.F).astype(np.float32) * 0.1,
@@ -534,7 +556,24 @@ def bench_buckets(a, c: dict, ck: dict, device) -> None:
             inf.wait()
             x, graph, out = inf._graphs[net][(B, x_width(net, E))]
             t[(B, E)] = ms(graph.replay, reps=20)
-            print(f"rows {B:2d} entities {E:3d}: {t[(B, E)]:.3f} ms", flush=True)
+            line = f"rows {B:2d} entities {E:3d}: {t[(B, E)]:.3f} ms"
+            if inf16 is not None:
+                inf16.begin(0)
+                inf16._launch(net16, dummy)
+                inf16.wait()
+                x16, graph16, out16 = inf16._graphs[net16][(B, x_width(net16, E))]
+                t16[(B, E)] = ms(graph16.replay, reps=20)
+                x16.copy_(x)
+                gen.manual_seed(2)
+                graph.replay()
+                gen.manual_seed(2)
+                graph16.replay()
+                torch.cuda.synchronize()
+                same.append(bool(torch.equal(out.view(torch.int32), out16.view(torch.int32))))
+                line += f", --infer-bf16-weights {t16[(B, E)]:.3f} ms ({'bit for bit' if same[-1] else 'DIFFERENT'})"
+            print(line, flush=True)
+    if inf16 is not None:
+        print(f"--infer-bf16-weights: {sum(same)} of {len(same)} shapes bit for bit the same", flush=True)
     wide, rows, rate = inference_entities(a.run, past=False)
     print(f"the run's current-network calls: {rate:.0f} a second", flush=True)
     for s in sets:
@@ -550,6 +589,12 @@ def bench_buckets(a, c: dict, ck: dict, device) -> None:
                 tot += pr * pe * t[(B, E)]
         print(f"--infer-entities {','.join(str(e) for e in s if e != fx.MAX_ENT)}: {tot:.3f} ms a call, "
               f"{rate * tot:.0f} ms of GPU a second", flush=True)
+        if t16:
+            tot16 = sum(pr * pe * t16[(next(b for b in rows_set if b >= min(8 * rb + 8, rows_set[-1])),
+                                       next(e for e in s if e >= min(8 * eb + 8, fx.MAX_ENT)))]
+                        for rb, pr in enumerate(rows) if pr > 0 for eb, pe in enumerate(wide) if pe > 0)
+            print(f"    with --infer-bf16-weights: {tot16:.3f} ms a call, {rate * tot16:.0f} ms of GPU a second",
+                  flush=True)
 
 
 def x_width(net, E: int) -> int:
@@ -688,6 +733,10 @@ def main() -> int:
     ap.add_argument("--per-round", type=float, default=6.3, help="past: snapshots a round (fgself-271: ~6.3)")
     ap.add_argument("--rounds", type=int, default=200)
     ap.add_argument("--stack-rows", default="1,2,4", help="past: --infer-past-stack-rows")
+    ap.add_argument("--paths", default="unbatched,stacked", help="past: the paths timed, of unbatched (--infer-past-slots' "
+                    "calls), bf16w (the same with --infer-bf16-weights, checked bit for bit against unbatched) and stacked "
+                    "(--infer-past-stack)")
+    ap.add_argument("--bf16-weights", action="store_true", help="buckets: each shape also with --infer-bf16-weights")
     ap.add_argument("--past-entities", default="", help="past: --infer-past-entities (default the run's)")
     ap.add_argument("--sets", default="32,48,64,96;32,48,63,96;32,48,63,96,112;31,47,63,95,127",
                     help="buckets: --infer-entities sets to price, ; separated")
