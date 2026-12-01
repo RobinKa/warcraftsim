@@ -156,3 +156,44 @@ same way, and the randomized estimate is about half the regression's.
    time: a paired burst, with no training.
 3. **Long games are where the rating is lost.** Any lever should be judged by its long-game score, not the pooled one.
 4. **Stop exploring** tier timing, siege/air, more heroes and raw network size.
+
+## Hyperparameters (the user's question, same day)
+
+**Tested already, with the outcome:**
+
+| parameter | values tried | outcome |
+|---|---|---|
+| gamma | 0.999 → 0.9997 (`fgself-62`) | gain; kept |
+| learning rate | 6e-5 (42), 2e-5 (234) | both worse than 3e-5 |
+| batch | 16,384 (44) | level |
+| minibatch | 512 (189) | weaker, slower; 1,024 runs out of memory |
+| epochs | 1 (106) | level, faster; kept |
+| ref-kl | 0.05 (77) gain; 0.025 (142), 0.01 (176) kept; 0 (171) | 0 was worse |
+| shaping | 0.25 (263), 1.0 (264) | -99 and -74: 0.5 is a narrow peak |
+| float penalty | 0.2 (43), 0 (71) | level, worse |
+| value head | HL-Gauss (270) | -107 |
+
+**Never tested:**
+
+* **GAE λ: the strongest candidate.**
+  * It has been 0.95, the default, since the start.
+  * At 2 decisions per game second, γλ ≈ 0.95 means an action's advantage rests on the actual rewards for only ~20
+    steps, about 10 game seconds. After that it rests on the value's estimate.
+  * Everything that pays off minutes later depends on the value seeing that worth: a creep camp's XP, a research, a
+    second hall. Those are the levers above, and they sit in the long games where the rating is lost.
+  * UPGO (1.0) bootstraps further only on steps that beat the value.
+  * Test: `--lam 0.98` (~50 steps, 25 s) as a fork from 269's EMA, judged on the long-game score as well as the
+    pooled rating.
+  * Risk: more variance in a gradient that is already noisy (noise scale ~31,000 steps against 8,192 a batch).
+* **gamma 0.9999.**
+  * Today a win at minute 30 is worth 0.41 of itself to a decision at minute 5; it would be 0.74.
+  * It aims at long games too, and the value's variance grows with it.
+  * Second in line, after λ.
+* **The entropy bonus** (0 since the early runs). The policy is narrow, but the action space is per unit and huge: an
+  entropy bonus dominated the loss in the early PufferLib runs. Low priority; game-long exploration (288) covered the
+  same need and was level.
+* **Population-based training** of shaping and ref-kl (the robotics note's idea 6): both are narrow peaks. It costs half
+  the data per member.
+
+Each fork and burst resolves about ±20 Elo, so a hyperparameter has to be worth more than that to show. Only λ, and
+perhaps γ, have a mechanism that points at where the losses are.
