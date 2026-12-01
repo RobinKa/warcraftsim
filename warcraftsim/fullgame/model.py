@@ -561,7 +561,7 @@ def _in_fp32(device_type: str | None, fn, *args, **kw):
 
 
 def act(net: FullGameNet, ent, typ, cur, mask, glob, n_own, avail=None, h=None, generator=None, shared=None,
-        guide=None, heads_fp32: bool = False, noise: dict | None = None) -> dict:
+        guide=None, heads_fp32: bool = False, noise: dict | None = None, order_bias=None) -> dict:
     """Sample every own unit's order and targets (the first O = min(MAX_OWN, E) entities; the
     orders each unit type got in the demonstrations). -> order, tgt, bx, by (point indices: sample_points), logp [N, O] (the
     action's log-probability per unit: order, plus the targets that order uses; 0 for padding)
@@ -577,7 +577,11 @@ def act(net: FullGameNet, ent, typ, cur, mask, glob, n_own, avail=None, h=None, 
     and y; the value) in fp32 (_in_fp32): bf16 rounds its outputs, a logit near 30 (the point and pointer heads' are) to
     steps of 0.125-0.25 and a value near 0.5 to 0.004. Without autocast it changes nothing.
     `noise` ({role: (u, one)} of noise_shapes' shapes; None: drawn here from `generator`): the sampling's uniform draws
-    made by the caller (--infer-past-stack: outside torch.func.vmap); the same samples as these draws would give here."""
+    made by the caller (--infer-past-stack: outside torch.func.vmap); the same samples as these draws would give here.
+    `order_bias` [N, n_orders] (--explore-bias, explore.py; None: none): added to every unit's order logits after the masks
+    and the guidance (a masked class stays at NEG), the logits in fp32 from there: the order drawn, its log-probability
+    (the behaviour's, PPO's ratio's denominator) and the entropy are the biased distribution's. evaluate() adds none. A
+    row of zeros gives exactly the unbiased numbers."""
     h_in = h
     g, u = net.encode(ent, typ, cur, mask, glob)
     g, h = net.context(g, h)
@@ -594,6 +598,9 @@ def act(net: FullGameNet, ent, typ, cur, mask, glob, n_own, avail=None, h=None, 
         free = _in_fp32(heads32, net.order_logits, g0, u0[:, :O], typ, n_own, avail=avail, ent=ent, emask=emask)
         w = guide.to(logits.dtype)[:, None, None]
         logits = torch.where(w != 1, free + w * (logits - free), logits)
+    if order_bias is not None:  # (--explore-bias: after the masks, which it leaves as they are)
+        logits = logits.float()
+        logits = torch.where(logits > NEG / 2, logits + order_bias.float()[:, None, :], logits)
     roles = iter(NOISE_ROLES[1:])  # (the targets' draws in order: the unit, x, y, the sub-cell)
 
     def sample(lg):  # (without `noise` the call as before: a sampler swapped in by a study or a test takes three)
