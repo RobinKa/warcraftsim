@@ -3278,3 +3278,5 @@ The archive (22:22-22:44): runs <=262's heavy files to the box, 3,209 files, 52.
   (The drill rows' fields are `drill_siege`, `drill_siege_made`, `drill_towers_killed`: at S0/S1 4.6-5.1 siege placed, towers killed 2.4-3.5 of ~5.4; at S2 (the buildings, no units) siege made a game human 1.12, orc 0.49, night elf 0.78, towers killed 1.6-2.9; night elf at S4 makes 0.57 and kills 2.6.)
 
 `fgself-287` at 19.8M (16:02): vs the AI 0.916 ±0.030; h2h vs 269's EMA 0.461 (219). Drill stages: human back to S2 (S1 scored 0.567 at 7,253 games), orc at S2 since 1,402 games, night elf at S4. S2 by halves of the drills: orc wins 0.39 -> 0.35 making 0.48 -> 0.46 siege units a game, human 0.25 -> 0.30 making 1.12 -> 1.0; night elf at S4 0.55 -> 0.50 making 0.40 -> 0.59. The siege chain from an existing building is not yet learned at 20M.
+
+`fgself-287` stopped at 26.9M (16:40); drill stages at the stop: human S2, orc S2, night elf S4. burst-287 runs 16:40-~17:30.
