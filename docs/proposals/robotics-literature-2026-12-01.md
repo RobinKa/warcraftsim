@@ -76,6 +76,20 @@ Ranked by expected rating gain × feasibility on one 3090 in our code. **Bold** 
 * The main may learn S0-S1 without ever connecting them to the chain from tier 1 (the probe's "1 siege unit"). Then idea 3 is the route.
 * A 10% drill share displaces other late starts (own states, 166, were kept).
 
+**Built (2026-12-01)**: `fullgame/drills.py`, `scripts/fortress_states.py`, the probe's drill cells (`probe.parse_drills`, `burst_prep.py --probe-drills`, `ops.py probe`), `selfplay --drills fortress --drill-share S [--drill-states PATH]`; tests in `tests/unit/test_drills.py`.
+* **Source states**: `runs/fullgame/fortress-states.jsonl`, 11,444 states of (2)EchoIsles from `runs/fgself-2*/late-states.jsonl` (human 3,314, orc 4,032, night elf 4,098; people's states: none with 4+ nerubian towers). Their attackers are training games' and some already hold siege units (from targets: human 12%, orc 13%, night elf 26% of the states; `fortress.siege`, so a probe control is not always siege-free); the chain is complete in 24% of the human states, 49% of the orc, 73% of the night elf, so S2 differs from S4 in the rest only. Their median banks: human 160 gold, orc 4,000, night elf 1,200.
+* **Stages** as the table. S0/S1 place 4-6 mortar teams / demolishers / glaive throwers at the middle of the attacker's largest army group (often already at the fortress); S2 upgrades the main hall where the siege needs it (human keep, orc stronghold; night elf none) and places the missing chain buildings (techtree.closure: blacksmith + workshop, war mill (+ barracks), hunter's hall (+ ancient of war)) at the hand-written player's buildable spots behind the hall, +600 gold +300 lumber; S3 the tier-2 hall (night elf's too).
+* **The probe** (no training; learner and box stopped as for any burst):
+  ```
+  python scripts/burst_prep.py burst-drills fgself-286 runs/fgself-269/averaged/ema-0000000026967686.pt \
+      --probe-drills human:S0,human:S1,orc:S0,orc:S1,nightelf:S0,nightelf:S1
+  setsid nohup .venv/bin/python -m warcraftsim.fullgame.evalworker --run burst-drills --games 64 --processes 16 \
+      --host tora-burst --hours 1 > runs/burst-drills.log 2>&1 < /dev/null &
+  python scripts/ops.py probe burst-drills
+  ```
+  A launch's two games: one with the siege (`probe_siege` 1), one without (the stage's towers), from the same state when it fits both games' start locations. The read-out adds the siege placed and alive at the end, the towers at the start and killed, and the bar line (S1 +2 SE in a race).
+* **Training**: `--drills fortress --drill-share 0.1`: 10% of the training launches, drawn before the league's kind (so ~10% of AI and other launches alike), the opponent the league's self/past draw; untaxed, no target, the run's lessons and shaping as in a late start; the stages in the league spec, `league.json`'s `drills` (resumes and forks keep them), `train.jsonl`'s `drills/<race> stage`; rows `scenario` "drill", `drill_stage`, `drill_siege` (placed), `drill_siege_alive`, `drill_siege_made`, `drill_towers`, `drill_towers_killed`, `drill_state`. Drill rows go into no PFSP record and no balance. `scripts/box_games.sh` (RUN=...) copies the states file to the box; without it the box plays no drills.
+
 ## 2. Exploration held for a whole game **(bold)**
 
 **Papers.** Raffin, Kober, Stulp, [*Smooth Exploration for Robotic RL*](https://arxiv.org/abs/2005.05719) (gSDE, CoRL 2021). Plappert et al., [*Parameter Space Noise for Exploration*](https://arxiv.org/abs/1706.01905) (ICLR 2018). Dabney, Ostrovski, Barreto, [*Temporally-Extended ε-Greedy Exploration*](https://arxiv.org/abs/2006.01782) (ICLR 2021). Badia et al., [*Agent57*](https://arxiv.org/abs/2003.13350) (ICML 2020).

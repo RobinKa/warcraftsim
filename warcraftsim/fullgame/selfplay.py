@@ -57,6 +57,7 @@ import torch
 # memory held): the inference calls' and the update's compiled kernels are loaded from here at a restart
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(Path.home() / ".cache" / "torchinductor"))
 
+from . import drills
 from . import explore as xplore
 from . import features as fx
 from . import modes as zmodes
@@ -1546,6 +1547,10 @@ def rules_line(map_name: str, scenario: str | None = None, late_start: dict | No
     out = rules_label(map_name)
     if scenario == "late" and late_start:
         out += f" · late start (minute {late_start.get('minute', 0):.0f})"
+    elif scenario == "drill" and late_start:  # (drills.py: the stage and how many siege units it placed)
+        d = late_start.get("drill") or {}
+        out += (f" · fortress drill {d.get('stage', '?')} (minute {late_start.get('minute', 0):.0f}"
+                + (f", {d['siege']} siege units placed)" if d.get("siege") else ")"))
     elif scenario:
         out += f" · scenario {scenario}"
     return out
@@ -1805,6 +1810,13 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
             if cfg["mirror"]:
                 races[1 - side] = races[side]
         ai = _choose(rng, spec["launch"])  # {"kind": "agents"} or {"kind": "ai", "difficulty"[, "delay"]}
+        # --drills fortress (drills.py): --drill-share of the training launches are drills, whatever the league drew: the
+        # learner's side an attacker race (drawn evenly), the other undead, the opponent the league's draw over itself and
+        # its past snapshots; each game from a fortress state at that race's stage (the spec's, play_one). No draw at 0
+        drill_race = drills.launch(cfg, rng) if not evaluating else None
+        if drill_race is not None:
+            ai = {"kind": "agents"}
+            races[side], races[1 - side] = drill_race, drills.DEFENDER
         versus = None  # (--eval-vs: an evaluation launch of the current policy against a listed checkpoint)
         eval_tax = 0.0  # (--eval-handicap: this evaluation matchup's tax on the policy's side)
         # a probe burst (run.json's probe_plans, fullgame/probe.py: does a fixed plan beat our undead fortress?): every
@@ -1814,7 +1826,7 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                  if evaluating and cfg.get("probe_cells") else None)
         # --heuristic-share / --eval-heuristic: the learner against the hand-written player (fullgame/heuristic.py),
         # its side in --heuristic-race; a training launch between agents, or an evaluation launch (eval_key "vs heuristic")
-        heur = (not evaluating and ai["kind"] == "agents" and cfg.get("heuristic_share", 0.0) > 0
+        heur = (not evaluating and ai["kind"] == "agents" and drill_race is None and cfg.get("heuristic_share", 0.0) > 0
                 and rng.random() < cfg["heuristic_share"]) or (  # (no draw at 0: the runs' other draws as before)
             evaluating and not mirrored and probe is None and cfg.get("eval_heuristic", 0.0) > 0
             and rng.random() < cfg["eval_heuristic"])
@@ -1860,6 +1872,7 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
         # game of them from a late state of the real map (--real-late-from on: the late game where the base loses; the
         # states captured there in games against the AI hold its two bases and tier 3, which either agent may play)
         real_agents = (not evaluating and not heur and not versus and ai["kind"] == "agents" and real_cfg is not None
+                       and drill_race is None  # (a drill: its own start)
                        and cfg.get("real_agents", 0.0) > 0 and rng.random() < cfg.get("real_agents", 0.0))  # (no draw at 0)
         if real_agents:
             cfg = real_cfg
@@ -1878,7 +1891,8 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                 slots[side] = Agent(races[side], handicap=int(ai.get("handicap", cfg["handicap"])), difficulty=adv)
         agents_only = ai["kind"] != "ai"
         # GRPO's sources: games between agents with a seed (the built-in AI's games do not replay)
-        seeded = agents_only and not evaluating and cfg.get("grpo_share", 0.0) > 0 and not heur and ai["kind"] != "lexploit"
+        seeded = (agents_only and not evaluating and cfg.get("grpo_share", 0.0) > 0 and not heur and ai["kind"] != "lexploit"
+                  and drill_race is None)  # (a drill's start is its own: no branches)
         # a restart goes on to the next pair of players (--pairs), or reloads the map (1 s).
         # (--scripted-reset: games without the built-in AI reset by script for the same players instead,
         # 0.1 s, but not to a new game: see GameSetup.melee_reset)
@@ -1924,7 +1938,9 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                            else dict(_choose(rng, spec["agents"])))
                     if not evaluating:  # (--exploiter-z life: its life strategies, the opponent side's targets)
                         with_life_z(spec, opp)
-                    if agents_only and not versus and not heur and probe is None:  # races apart: the stronger one's income taxed (League.balance)
+                    if agents_only and not versus and not heur and probe is None and drill_race is None:  # races apart: the
+                        # stronger one's income taxed (League.balance; a drill untaxed: its stage moves by the attacker's
+                        # score, which the balance's tax, by who is expected to win, would pull toward a half)
                         taxed, share = balance_tax(spec, races)
                         if cfg.get("win_balance"):  # (the model's cap: the races' balance until it is fitted)
                             share = min(share, cfg.get("win_balance", 0.0))
@@ -1946,6 +1962,8 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
                         opp["eval_key"] = eval_key
                     if probe is not None:  # (the cell's plan game or its control, in turn: probe.game)
                         opp.update(probe_mod.game(probe, n, cfg))
+                    if drill_race is not None:  # (--drills: the race's stage now, the spec's; play_one sets it up)
+                        opp["drill"] = {"race": drill_race, "stage": drills.stage_of(spec, drill_race), "siege": True}
                     if evaluating and eval_tax > 0 and ai["kind"] == "ai":  # (--eval-handicap: the policy gathers that
                         # much less; a game of its own name and key, so the untaxed yardstick's readers leave it out)
                         pct = int(round(100 * eval_tax))
@@ -2893,7 +2911,10 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
     zs: dict[int, dict] = {}
     zm: dict[int, dict] = {}  # (--z-modes: each side's modes, modes.draw; --z-comp: its composition kinds too)
     # --scenarios: a share of the training games start in a situation the harness sets up (scenarios.py)
-    scenario = ("late" if opp.get("late_only") and train and replay is None else  # (--real-agents' games)
+    # (--drills or a probe's drill cell, drills.py: a fortress state at the drill's stage, set up below as a late start)
+    drill = opp.get("drill") if replay is None and grpo is None else None
+    scenario = ("drill" if drill is not None else
+                "late" if opp.get("late_only") and train and replay is None else  # (--real-agents' games)
                 random.choice(cfg["scenarios"]) if train and replay is None and cfg.get("scenarios")
                 and "(real)" not in str(opp.get("name")) and random.random() < cfg.get("scenario_share", 0.0) else None)
     # (not the untaxed real-game launches: they are the training's yardstick; audit 6)
@@ -2944,7 +2965,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         taxed = None
     def even_out() -> None:
         nonlocal taxed
-        if cfg.get("win_balance") and train and opp.get("kind") in ("self", "past") and replay is None:
+        if cfg.get("win_balance") and train and opp.get("kind") in ("self", "past") and replay is None and drill is None:
             # --win-balance: the features of who is expected to win (balance.py), and from the league's model the tax
             # that evens the game out (the favoured side's income); the races' balance until it is fitted
             from .balance import features as balance_features, tax as balance_tax_for
@@ -2969,7 +2990,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
     made_ver: dict = {}  # (each side's production's key counts when its items were last timed)
     builders = {s: TargetBuilder(cfg, vocab, s, zs[s], random.Random()) for s in zs} if cfg.get("z_build") else {}
     scenario_cmds = (scenarios.commands(scenario, obs, side, races, random.Random())
-                     if scenario and scenario not in ("late", "base2") else [])
+                     if scenario and scenario not in ("late", "base2", "drill") else [])
     # the scenario "late" (late.py, --late-states): the game starts from a captured mid-game state of its map and races
     # whose start locations are the game's (none fits: a game from the start). Only games between agents: the built-in
     # AI's script starts its build order and hero picks anew at minute 0, and from a placed base it floated 7,500 gold by
@@ -2982,6 +3003,24 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
     # The first drawn targets' inputs go too (cleared below they had stayed in the views, seen and never paid), and the
     # balance is told the targets the game has.
     late_start = late_given = None
+    drill_tally = None
+    if scenario == "drill":  # (drills.py: a fortress state at the drill's stage, the drill race's side the attacker, set up
+        # as a late start is: steps 0-2, no side acts before step 2, the potential and Production from there. No target
+        # (z = 0), no modes, no tax: what pays is what the policy we judge does. Not against the built-in AI: its script
+        # starts anew at minute 0)
+        attacker = next((s for s in (0, 1) if races[s] == drill.get("race")), None)
+        got = (drills.setup(cfg, drill, obs, unit_rows(obs, 0), races, attacker, next(iter(bots.values())).trees, random)
+               if attacker is not None and len(bots) == 2 and late is None and heur is None and not opp.get("advise")
+               and all(obs.players.get(s) is not None for s in (0, 1)) else None)
+        if got is None:  # (no state fits, or its commands would not: a game from minute 0, its row without a stage)
+            scenario, drill = None, None
+        else:
+            late_start, scenario_cmds = got
+            drill_tally = drills.Tally(late_start, races)
+            for d in (zs, zm, made, builders, trackers, viol):
+                d.clear()
+            for s, bot in bots.items():  # (the drawn targets' inputs too, as a late start's: seen and never paid)
+                bot.view.z, bot.view.zmask, bot.view.forbid, bot.view.mix_target = None, None, None, {}
     if scenario == "late":
         if (cfg.get("late_states") and opp.get("kind") != "ai" and grpo is None and late is None and heur is None
                 and not opp.get("advise") and all(obs.players.get(s) is not None for s in (0, 1))):
@@ -3025,7 +3064,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
     # not a late start's: the research it set up gave no events; not a two-base start's: the pool stays games' own; not a
     # dry start's: its dried mains would carry into late starts unlabelled, the dry share no longer --scenarios')
     capture_at = (random.uniform(*cfg.get("late_minutes", late_game.MINUTES)[:2]) * 60.0
-                  if cfg.get("late_capture", 0.0) > 0 and train and replay is None and scenario not in ("late", "base2", "dry")
+                  if cfg.get("late_capture", 0.0) > 0 and train and replay is None
+                  and scenario not in ("late", "base2", "dry", "drill")  # (a drill's: its siege placed, not a game's own)
                   and opp.get("kind") != "lexploit"  # (the learner's games' states only)
                   and random.random() < cfg.get("late_capture", 0.0) else None)
     research_seen = {0: {}, 1: {}}  # (each side's research levels, from the game's events: the capture's)
@@ -3157,6 +3197,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             late_given = {s: late_game.jobs(late_start, rows, s, races[s], bots[s].trees) for s in bots}
             late_at = len(cmds)
             cmds += [c for s in late_given for c, *_ in late_given[s]]
+            if drill_tally is not None:  # (the setup done: the undead's towers and the siege placed, the row's counts)
+                drill_tally.begin(rows)
         if cfg.get("unit_credit", 0.0) > 0 and t > 0:  # each own unit's reward of its own for the last step
             for s, tr in trajs.items():
                 last = tr.steps[-1] if tr.steps else None
@@ -3497,6 +3539,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         **({"late_minute": late_start["minute"]} if scenario == "late" else {}),  # (the state's minute)
         **({"late_replay": late_start["replay"]} if scenario == "late" and late_start.get("replay") else {}),
         # (a state of people's games, late.from_demo: its replay)
+        # (a drill, drills.Tally: its stage, the siege units placed and alive at the end, those made, the undead's towers
+        # at the start and of them killed, the source state; Production started at step 2, so "made" is the game's own)
+        **(drill_tally.row(unit_rows(obs, t), prod.trained[drill_tally.attacker]) if drill_tally is not None else {}),
         **({"late_captured": captured["minute"]} if captured else {}),  # (--late-capture: this game's state at it)
         **({"spells": cast} if fx.SPELLS and side in bots and (cast := spells_cast(getattr(bots[side], "order_results", {})))
            else {}),  # (--spells: the learner's casts of each, sent to the game; audit 13 found no way to tell)
@@ -3518,6 +3563,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         # (a probe burst, probe.py: the game's cell, its plan, "" in the cell's control games, and the opponent policy;
         # the read-out, probe.summary, finds the towers and siege in "prod"/"opp_prod")
         **({k: opp.get(k, "") for k in ("probe_cell", "probe_plan", "probe_vs")} if opp.get("probe_cell") else {}),
+        **({k: opp[k] for k in ("probe_drill", "probe_siege") if k in opp} if opp.get("probe_cell") else {}),  # (a drill
+        # cell's stage and whether the game had the siege: probe.summary's two halves)
         "slot_difficulty": g.setup.slots[side].difficulty,  # (its income: insane's doubles it; agent_difficulty)
         # (the exploiter's version that played: a game begun before its restart is not the new one's, League.recorded)
         **({"exploiter_version": xv} if opp.get("kind") == "exploiter" and (xv := exploiter_version(keys.get(1 - side)))
@@ -3861,6 +3908,7 @@ class League:
             raise ValueError("the exploiters' launch shares add up to 1 or more: spec()'s other launches would get none "
                              "or a negative chance")
         self.shaping: float | None = None  # (--shaping-anneal: the shaping's weight now, in the spec)
+        self.drills: drills.Ladder | None = None  # (--drills: the attacker races' stages, in the spec; set by the learner)
         self.past_recent: deque = deque(maxlen=300)  # (the learner's newest results against past snapshots)
         # --win-balance: games between agents taxed by who is expected to win (balance.py; the races' balance until fitted)
         from .balance import Balance
@@ -3920,6 +3968,8 @@ class League:
         m = self.member(e["opponent"])
         if m is None or e.get("eval") or e.get("league_exploiter") is not None:  # (a league exploiter's: lx_record)
             return None
+        if e.get("drill_stage"):  # (a drill: the races drawn for it, its start edited at a stage; drills.Ladder's game,
+            return None           # not a measure of the opponent, --pfsp-data's or not)
         taxed = self.win_balance is not None and bool(e.get("balance_tax"))
         # (--pfsp-data: a past snapshot's games with a target or in a scenario count too: their bias is about the same
         # against every snapshot, so PFSP's order of them holds, and without them ~1% of its games reached its records)
@@ -4025,6 +4075,8 @@ class League:
                 if key in self.level:
                     self.level[key] = min(1.0, max(self.floor, v))  # (a parent's bonus levels: this run's floor)
         self.balance.update({k: v for k, v in (summary.get("balance") or {}).items() if k in self.balance})
+        if self.drills is not None and summary.get("drills"):  # (--drills: a resumed run's stages, a fork's parent's)
+            self.drills.restore(summary["drills"])
 
     def spec(self, real_share: float = 0.0) -> dict:
         """What the actors draw from: per launch built-in AI or agents; per agent game an opponent.
@@ -4075,7 +4127,8 @@ class League:
                 **({"league_exploiters": [{"index": x.index, "path": x.path, "opponents": self.lx_opponents(x.index)}
                                           for x in self.lx]} if self.lx else {}),
                 **({"win_balance": model} if model else {}),
-                **({"shaping": self.shaping} if self.shaping is not None else {})}
+                **({"shaping": self.shaping} if self.shaping is not None else {}),
+                **({"drills": self.drills.spec()} if self.drills is not None else {})}  # (--drills: each race's stage)
 
     def lx_opponents(self, i: int) -> list[dict]:
         """League exploiter `i`'s opponents and their chances (PFSP, hard, by its own smoothed score against each, an
@@ -4136,6 +4189,7 @@ class League:
                    "self": row(self.self_member), "level": {f"{n}|{r}": v for (n, r), v in self.level.items()},
                    "balance": self.balance,
                    **({"win_balance": self.win_balance.summary()} if self.win_balance is not None else {}),
+                   **({"drills": self.drills.summary()} if self.drills is not None else {}),
                    **({"exploiter": row(self.exploiter), "exploiter_resets": self.exploiter_resets} if self.exploiter else {})}
         if self.lx:  # (their records against members still in the league only)
             here = {"main", "exploiter", *(m.name for m in self.past)}
@@ -4165,6 +4219,11 @@ class League:
             sm = self.win_balance.summary()
             out.update({f"win balance/{k}": v for k, v in sm["weights"].items()})
             out["win balance/tax"], out["win balance/games"] = sm["beta"], sm["games"]
+        if self.drills is not None:  # (--drills: each attacker race's stage, 0-4, and its window's score)
+            for r, k in self.drills.stage.items():
+                out[f"drills/{r} stage"] = k
+                if self.drills.recent[r]:
+                    out[f"drills/{r} score"] = sum(self.drills.recent[r]) / len(self.drills.recent[r])
         if self.exploiter is not None:
             if self.exploiter.win_rate() is not None:
                 out["league/exploiter_vs_main"] = 1.0 - self.exploiter.win_rate()  # (the exploiter's score)
@@ -6313,6 +6372,18 @@ def main(argv: list[str] | None = None) -> int:
                     "a state of the game's map and races whose start locations are the game's. PATH:W: that file's "
                     "states are a share W of the late starts (e.g. people's, runs/fullgame/late-states-human-129.jsonl:0.5"
                     "; late.States), the files without a weight share the rest; without weights all states alike")
+    ap.add_argument("--drills", default="", choices=("", "fortress"), help="fortress drills (fullgame/drills.py; "
+                    "docs/proposals/robotics-literature-2026-12-01.md idea 1): --drill-share of the training launches "
+                    "start at the undead fortress (a captured state, --drill-states) with the learner's side a human, "
+                    "orc or night elf attacker, at its race's stage (S0: 4-6 siege units placed, the towers at half "
+                    "hit points; S1: full towers; S2: the siege building and tier done, +600 gold +300 lumber; S3: the "
+                    "tier-2 hall; S4: the state as captured), a race's stage up after its last 30 drills scored above "
+                    "0.55, down below 0.2. The opponent the league's draw over itself and its past snapshots as undead; "
+                    "untaxed, no target, no reward of their own. Empty: none")
+    ap.add_argument("--drill-share", type=float, default=0.0, help="--drills: the share of the training launches (drawn "
+                    "before the league's kind: 0.1 is ~1,100 of the ~10,800 games of 27M steps)")
+    ap.add_argument("--drill-states", default=drills.DEFAULT_STATES, help="--drills: the fortress states "
+                    "(scripts/fortress_states.py; the box's games need it there too: scripts/box_games.sh copies it)")
     ap.add_argument("--late-z", type=int, default=0, help="2: as 1, only the winner's plan (the other side no target; fgself-169's 1 had the winners' and the losers': with a target 38%%, head to head 42%%). 1: in a late start from a state with plans (scripts/"
                     "late_from_demos.py --plans 1: people's games), each trained side's target is what that person went on "
                     "to make from then (late.plan_target, with --z-pool's slots); a state without plans: no target, no "
@@ -7086,6 +7157,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--late-from {args.late_from:g}: {sum(got.values())} states of {args.map} at that minute or later now ("
               + ", ".join(f"{Path(f).parent.name}/{Path(f).name} {n}" for f, n in got.items()) + ")"
               + ("; WARNING: no late start until a listed file has some" if not sum(got.values()) else ""), flush=True)
+    if bool(args.drills) != (args.drill_share > 0):
+        ap.error("--drills fortress and --drill-share above 0 go together")
+    if args.drills:  # (its states of the run's map per attacker race, said at the start: a race without any plays none)
+        got = drills.count(args.drill_states, args.map)
+        if not sum(got.values()):
+            ap.error(f"--drills: no fortress state of {args.map} in {args.drill_states} (scripts/fortress_states.py)")
+        print(f"--drills {args.drills} {args.drill_share:g}: {args.drill_states} has " + ", ".join(
+            f"{r} {n}" for r, n in got.items()) + f" states of {args.map}", flush=True)
     if args.learner_intake and not args.update_pause_ms > 0:
         ap.error("--learner-intake reads the actors' queue in the update's pauses: --update-pause-ms above 0")
     if value_bins_error(args):
@@ -7425,6 +7504,8 @@ def main(argv: list[str] | None = None) -> int:
                     league_exploiter_share=args.league_exploiter_share)
     league.pfsp_data = args.pfsp_data  # (--pfsp-data: League.recorded)
     league.real_share = args.real_share
+    if args.drills and args.drill_share > 0:  # (--drills: the stages, before the league's restore or inheritance)
+        league.drills = drills.Ladder()
     if args.shaping_anneal > 0:  # (the games from the start: the weight at this run's update)
         league.shaping = shaping_now(args, resumed["update"] if resumed else 0)
     def usable(path: str) -> bool:
@@ -7616,6 +7697,8 @@ def main(argv: list[str] | None = None) -> int:
            "real_late_minutes": [float(x) for x in args.real_late_minutes.split(",")] if args.real_late_minutes else None,
            "real_late_from": args.real_late_from,
            "late_states": [x for x in args.late_states.split(",") if x], "late_z": args.late_z,
+           # (--drills: the share of the training launches, their states; the stages come with the league's spec)
+           "drills": args.drills, "drill_share": args.drill_share, "drill_states": args.drill_states,
            "eval_ai": [d for d in args.eval_ai.split(",") if d],
            "eval_handicap": handicap_levels(args.eval_handicap), "eval_handicap_share": args.eval_handicap_share,
            "map_geometry": [fx.STARTS, fx.BIN_RANGE], "map_bounds": list(fx.MAP_BOUNDS) if fx.MAP_BOUNDS else None,
@@ -7858,11 +7941,19 @@ def main(argv: list[str] | None = None) -> int:
                             league.past_recent.append(1.0 if e["outcome"] > 0.5 else 0.0 if e["outcome"] < -0.5 else 0.5)
                     if "curriculum" in e and not scen:
                         league.curriculum(e["opponent"], e["outcome"], league.matchup(e["race"], e["opponent_race"]))
-                    if e["opponent"] == "self" and e["race"] != e["opponent_race"] and league.win_balance is None:
+                    if (e["opponent"] == "self" and e["race"] != e["opponent_race"] and league.win_balance is None
+                            and not e.get("drill_stage")):  # (a drill: its races and its start the drill's)
                         league.balanced(e["race"], e["opponent_race"], e["outcome"])  # (--win-balance: the model's
                         # games had driven it to 0.88 of undead's income, then the fallback of a fork; audit 5)
                     if league.win_balance is not None and "tb_x" in e and not scen:  # (--win-balance: the model's games)
                         league.win_balance.add(e["tb_x"], e.get("balance_tax", 0.0), e["outcome"])
+                    if league.drills is not None and e.get("drill_stage"):  # (--drills: the attacker's score moves its
+                        moved = league.drills.record(e["race"], e["drill_stage"], e["outcome"], episodes)  # race's stage)
+                        if moved:
+                            print(f"drills: {e['race']} {moved} to {league.drills.spec()[e['race']]} "
+                                  f"({league.drills.moves[-1]['score']:.2f} over its last {drills.WINDOW} at "
+                                  f"{e['drill_stage']})", flush=True)
+                            league.write()  # (the spec: the actors' next drills at the new stage)
                     with open(run_dir / "episodes.jsonl", "a") as f:
                         f.write(json.dumps(e) + "\n")
                     if msg.get("late_state"):  # (--late-capture: the game's state at its minute, late.py)

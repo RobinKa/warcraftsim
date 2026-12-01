@@ -16,6 +16,16 @@ half without (the control); no head-to-head, AI or handicap games. Read it with 
     python scripts/burst_prep.py burst-probe fgself-276 runs/fgself-276/averaged/ema-0000000026968815.pt \\
         --probe-plans human:human-siege,orc:orc-siege,nightelf:nightelf-glaives
 
+--probe-drills (the fortress drills' probe, fullgame/drills.py; docs/proposals/robotics-literature-2026-12-01.md idea 1:
+with the siege already on the field, does the policy break the fortress?): cells RACE:STAGE, every game from a fortress
+state (--drill-states, scripts/fortress_states.py) at that stage, the current policy's side the attacker (no target),
+the undead the same policy (or --probe-vs's); of a launch's two games one with the stage's siege units placed and one
+without (the control). With --probe-plans or alone; ops.py probe reads both (its bar: S1 with the siege above its control
+by 2 SE in a race, else no training).
+
+    python scripts/burst_prep.py burst-drills fgself-286 runs/fgself-269/averaged/ema-0000000026967686.pt \\
+        --probe-drills human:S0,human:S1,orc:S0,orc:S1,nightelf:S0,nightelf:S1
+
 --runs DIR: the runs folder (default runs; a dry run into a temporary folder holding a copy of SOURCE_RUN's files).
 """
 import argparse
@@ -48,6 +58,20 @@ def probe_check(spec: str, config: dict, runs: Path) -> list[str]:
     return out
 
 
+def drill_check(spec: str, config: dict, states: Path) -> list[str]:
+    """The drill cells (probe.parse_drills: raises on an unknown race or stage) and whether the fortress states hold some
+    of each cell's attacker race on the burst's map (its games are the run's evaluation map's) -> the problems."""
+    from warcraftsim.fullgame import drills, probe
+    cells = probe.parse_drills(spec)
+    if not cells:
+        return ["--probe-drills names no cell"]
+    if not states.exists():
+        return [f"no fortress states at {states} (scripts/fortress_states.py)"]
+    map_name = config.get("eval_map") or config.get("map") or ""
+    got = drills.count(states, map_name)
+    return [f"{c['cell']}: no {c['race']} state of {map_name} in {states}" for c in cells if not got.get(c["race"])]
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawTextHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -57,20 +81,27 @@ def main(argv: list[str]) -> int:
     ap.add_argument("evals", nargs="*", help="the evaluation checkpoints (at least one, unless --probe-plans)")
     ap.add_argument("--probe-plans", default="", help="a probe burst's cells, RACE:PLAN[:OPPONENT] comma-separated "
                     "(fullgame/probe.py: PLANS or heuristic.STRATEGIES' names; OPPONENT a race, default undead, or ai-RACE)")
+    ap.add_argument("--probe-drills", default="", help="a probe burst's drill cells, RACE:STAGE comma-separated "
+                    "(fullgame/drills.py: human, orc, nightelf; S0-S4), against undead")
+    ap.add_argument("--drill-states", type=Path, default=None, help="--probe-drills: the fortress states (default: "
+                    "<runs>/fullgame/fortress-states.jsonl)")
     ap.add_argument("--probe-vs", default="", help="the probe's undead: this checkpoint (default: the current policy)")
     ap.add_argument("--runs", type=Path, default=Path("runs"), help="the runs folder (default: runs)")
     a = ap.parse_args(argv)
-    if not a.evals and not a.probe_plans:
-        ap.error("at least one evaluation checkpoint (or --probe-plans)")
-    if a.probe_vs and not a.probe_plans:
-        ap.error("--probe-vs needs --probe-plans")
+    probing = bool(a.probe_plans or a.probe_drills)
+    if not a.evals and not probing:
+        ap.error("at least one evaluation checkpoint (or --probe-plans, --probe-drills)")
+    if a.probe_vs and not probing:
+        ap.error("--probe-vs needs --probe-plans or --probe-drills")
     r = json.load(open(a.runs / a.src / "run.json"))
     c = r["config"]
-    if a.probe_plans:  # (before anything is made: a wrong plan or a missing pool stops here, not in the worker's games)
-        bad = probe_check(a.probe_plans, c, a.runs)
-        if bad:
-            print("probe: " + "\n  ".join(["the plans do not fit:", *bad]))
-            return 1
+    states = a.drill_states or a.runs / "fullgame" / "fortress-states.jsonl"
+    # (before anything is made: a wrong plan, a missing pool or states stop here, not in the worker's games)
+    bad = (probe_check(a.probe_plans, c, a.runs) if a.probe_plans else []) + \
+        (drill_check(a.probe_drills, c, states) if a.probe_drills else [])
+    if bad:
+        print("probe: " + "\n  ".join(["the cells do not fit:", *bad]))
+        return 1
     d = a.runs / a.name
     (d / "checkpoints").mkdir(parents=True, exist_ok=False)
     shutil.copy(a.runs / a.src / "vocab.json", d / "vocab.json")
@@ -80,18 +111,22 @@ def main(argv: list[str]) -> int:
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs="0.4", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)
-    c.pop("probe_plans", None)
-    c.pop("probe_vs", None)
-    if a.probe_plans:  # (every game the probe's: no head to head, no handicap rungs; replays kept, to watch the siege)
-        c.update(eval_vs="0", eval_handicap="", eval_handicap_share="0", probe_plans=a.probe_plans,
+    for k in ("probe_plans", "probe_vs", "probe_drills", "drill_states"):
+        c.pop(k, None)
+    if probing:  # (every game the probe's: no head to head, no handicap rungs; replays kept, to watch the siege)
+        c.update(eval_vs="0", eval_handicap="", eval_handicap_share="0",
+                 **({"probe_plans": a.probe_plans} if a.probe_plans else {}),
+                 **({"probe_drills": a.probe_drills, "drill_states": str(states)} if a.probe_drills else {}),
                  **({"probe_vs": a.probe_vs} if a.probe_vs else {}))
     (d / "run.json").write_text(json.dumps(r, indent=1))
     (d / "burst.json").write_text(json.dumps({"current": cur, "evals": a.evals,  # (the ratings' name for "current": the
                                               # checkpoint it is, dashboard/ratings.BURST)
-                                              **({"probe": {"plans": a.probe_plans, "vs": a.probe_vs or "current"}}
-                                                 if a.probe_plans else {})}, indent=1))
+                                              **({"probe": {"plans": a.probe_plans, "vs": a.probe_vs or "current",
+                                                            **({"drills": a.probe_drills} if a.probe_drills else {})}}
+                                                 if probing else {})}, indent=1))
     print(a.name, "ready:", cur, "as", dest, c["eval_checkpoints"],
-          f"PROBE {a.probe_plans} against {a.probe_vs or 'itself'}" if a.probe_plans else "")
+          (f"PROBE {' '.join(x for x in (a.probe_plans, a.probe_drills) if x)} against {a.probe_vs or 'itself'}"
+           + (f" (drill states {states})" if a.probe_drills else "")) if probing else "")
     return 0
 
 
