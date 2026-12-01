@@ -84,8 +84,9 @@ def fortress(state: dict, side: int, reach: float = FORTRESS_REACH) -> int | Non
 
 def select(state: dict, minutes=MINUTES, least: int = FORTRESS_TOWERS, reach: float = FORTRESS_REACH) -> dict | None:
     """A source state's fortress, or None: {"undead": its side, "attacker": the other side's race, "towers": its
-    nerubian towers near its hall, "spirit": its spirit towers there} for a state of game minute `minutes` (inclusive)
-    whose undead side has `least` or more and whose other side is an attacker race (ATTACKERS)."""
+    nerubian towers near its hall, "spirit": its spirit towers there, "siege": the attacker's own siege units (12-26%
+    of the self-play states hold some, from target games: a probe's control is then not siege-free)} for a state of
+    game minute `minutes` (inclusive) whose undead side has `least` or more and whose other side is an attacker race."""
     try:
         m = float(state.get("minute", 0.0))
         races = state["races"]
@@ -101,7 +102,8 @@ def select(state: dict, minutes=MINUTES, least: int = FORTRESS_TOWERS, reach: fl
             hall = _main_hall(state, u, UNDEAD_HALLS)
             spirit = sum(1 for x in state["sides"][u]["units"]
                          if x[0] == "uzg1" and math.hypot(x[1] - hall[1], x[2] - hall[2]) <= reach)
-            return {"undead": u, "attacker": races[1 - u], "towers": n, "spirit": spirit}
+            siege = sum(1 for x in state["sides"][1 - u]["units"] if x[0] == SIEGE_UNIT[races[1 - u]])
+            return {"undead": u, "attacker": races[1 - u], "towers": n, "spirit": spirit, "siege": siege}
     return None
 
 

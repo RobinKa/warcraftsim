@@ -72,8 +72,12 @@ def test_select_finds_the_fortress():
     """4+ nerubian towers within 1,500 of the undead's main hall at minutes 10-16 against an attacker race: chosen, its
     undead side and towers said (the far one not counted; the spirit tower apart); otherwise none."""
     got = drills.select(state())
-    assert got == {"undead": 1, "attacker": "human", "towers": 4, "spirit": 1}
-    assert drills.select(state(undead_side=0, attacker="orc")) == {"undead": 0, "attacker": "orc", "towers": 4, "spirit": 1}
+    assert got == {"undead": 1, "attacker": "human", "towers": 4, "spirit": 1, "siege": 0}
+    assert drills.select(state(undead_side=0, attacker="orc")) == {"undead": 0, "attacker": "orc", "towers": 4, "spirit": 1,
+                                                                   "siege": 0}
+    held = state()
+    held["sides"][0]["units"] += [["hmtm", 0, 0, 1000, 1000, ""]] * 2
+    assert drills.select(held)["siege"] == 2  # (the attacker's own siege: a probe control's not siege-free)
     assert drills.select(state(towers=3, far=3)) is None  # (3 near the hall; the 3 far ones are no fortress's)
     assert drills.select(state(minute=9.5)) is None and drills.select(state(minute=16.5)) is None
     assert drills.select(state(minute=10.0)) is not None and drills.select(state(minute=16.0)) is not None
