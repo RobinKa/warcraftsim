@@ -306,9 +306,11 @@ def _block(rs: list[dict]) -> dict:
             "heroes": mean(lambda r: (r.get("prod") or {}).get("heroes", 0)),
             "towers": mean(towers), "opp_tier": mean(lambda r: tier(r.get("opp_prod"), r.get("opponent_race", ""))),
             "z_made": sum(made) / len(made) if made else math.nan,
-            # (a drill's: the siege units placed and of them alive at the end, the undead's towers at the start and of
-            # them killed; drills.Tally)
+            # (a drill's: the siege units placed, the attacker's at the start (the placed ones and the state's own; rows
+            # before drill_siege_start: the placed) and of those alive at the end, the undead's towers at the start and
+            # of them killed; drills.Tally)
             **({"siege_placed": mean(lambda r: r.get("drill_siege", 0)),
+                "siege_start": mean(lambda r: r.get("drill_siege_start", r.get("drill_siege", 0))),
                 "siege_alive": mean(lambda r: r.get("drill_siege_alive", 0)),
                 "towers_start": mean(lambda r: r.get("drill_towers", 0)),
                 "towers_killed": mean(lambda r: r.get("drill_towers_killed", 0))}
@@ -366,8 +368,10 @@ def table(cells: list[dict]) -> str:
         return (f"siege {b['siege']:.1f} ({b['siege_games']:.0%}) tier {b['tier']:.2f} heroes {b['heroes']:.1f} | "
                 f"opp towers {b['towers']:.1f} tier {b['opp_tier']:.2f} | {b['minutes']:.1f} min, ties {b['ties']}")
     def drill(b: dict) -> str:  # (a drill's: what was placed and what it did)
-        return (f" | siege placed {b['siege_placed']:.1f} alive {b['siege_alive']:.1f} | towers {b['towers_start']:.1f}"
-                f" killed {b['towers_killed']:.1f}") if b["n"] and "siege_placed" in b else ""
+        if not (b["n"] and "siege_placed" in b):
+            return ""
+        return (f" | siege placed {b['siege_placed']:.1f} at start {b['siege_start']:.1f} alive {b['siege_alive']:.1f}"
+                f" | towers {b['towers_start']:.1f} killed {b['towers_killed']:.1f}")
     lines = [f"{'cell':34} {'plan / siege':19} {'control':19} {'diff':>13}  {'pooled control':19}"]
     for c in cells:
         d, se = c["diff"], c["diff_se"]

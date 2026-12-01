@@ -3150,6 +3150,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         groups = xplore.class_groups(vocab)
         explore[side] = (xplore.class_bias(groups, explore_b, xplore.altar_hero_classes(vocab)),
                          xplore.class_bias(groups, explore_b))
+    explore_heroes = xplore.hero_classes(vocab) if explore else None  # (a dead hero's revival: unbiased, step_bias)
     values, scale = worker_valued(cfg["values"], cfg.get("worker_value", 1.0)), cfg["shaping_scale"]  # (--worker-value)
     shaping = opp.get("shaping", cfg["shaping"])  # (the potential goes back to 0 with the weight it was paid with)
     # (--research-value: a late start's research levels, set up with no event, count as its placed units do)
@@ -3236,8 +3237,10 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
                 sts[s]["shared_noise"] = True
             if opp.get("eval_key") == "current+zg" and s == side and s in zs:  # (--eval-guide)
                 sts[s]["guide"] = cfg["eval_guide"]
-            if s in explore:  # (--explore-bias: the altar heroes' bias once the side has a hero, View.free_hero)
-                sts[s]["explore"] = explore[s][0 if getattr(bots[s].view, "free_hero", False) else 1]
+            if s in explore:  # (--explore-bias: the altar heroes' bias once the side has a hero, View.free_hero; a
+                view = bots[s].view  # dead hero's revival none)
+                sts[s]["explore"] = xplore.step_bias(explore[s], getattr(view, "free_hero", False),
+                                                     getattr(view, "dead_heroes", None) or (), explore_heroes)
         results = infer.request([(keys[s], sts[s]) for s in live]) if live and not replaying else []
         spans = {}
         for s, res in zip(live, results):
@@ -4877,6 +4880,18 @@ def second_anchor_kl(ev: dict, b: dict, own, n_units, seq, args):
         ev2 = evaluate(r2, b["ent"], b["type"], b["cur"], b["mask"], b["glob"], b["n_own"], b["order"], b["tgt"], b["bx"],
                        b["by"], b.get("avail"), seq=anchor_seq(r2, seq))
     return (anchor_kl(ev, ev2, args.ref2_kl_mode) * own).sum() / n_units
+
+
+def belief_shares(args, update: int, belief_from: int, *nets) -> None:
+    """--belief: each trained network's share of the head's gradient its trunk gets (belief_trunk, in place: the
+    update's CUDA graphs read it), 0 in this launch's warm-up (updates before `belief_from`), then --belief-trunk:
+    the learner's, the main exploiter's and the league exploiters' slot (bug finder 17: the slot, a copy of the learner
+    made at the launch, had kept the buffer's 1 for good, no warm-up and ten times the trunk's share). None and
+    networks without the head: skipped."""
+    share = args.belief_trunk if update >= belief_from and args.belief > 0 else 0.0
+    for m in nets:
+        if m is not None and getattr(m, "belief", 0):
+            m.belief_trunk.fill_(share)
 
 
 def belief_loss(net: FullGameNet, ev: dict, glob: torch.Tensor, valid: torch.Tensor | None = None) -> tuple:
@@ -8027,9 +8042,7 @@ def main(argv: list[str] | None = None) -> int:
             if native is not None:  # (the inference loop's statistics: rounds during the update apart)
                 native.loop.learner_busy = 1
             measured = {}
-            for m in (net, xnet):  # (--belief: the trunk's share of the head's gradient, 0 in the warm-up; the
-                if m is not None and getattr(m, "belief", 0):  # main exploiter's alike)
-                    m.belief_trunk.fill_(args.belief_trunk if update >= belief_from and args.belief > 0 else 0.0)
+            belief_shares(args, update, belief_from, net, xnet, lxs.slot if lxs is not None else None)  # (--belief)
             if memory_fade_on:  # (published with the weights: the actors see it too)
                 net.ghost_bias.fill_(-8.0 * max(0.0, 1.0 - update / args.memory_fade))
             if obs_fade_on:  # (--obs-fade: the new entity kinds, likewise; not in a fork of a network that sees them)

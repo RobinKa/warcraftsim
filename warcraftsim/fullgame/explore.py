@@ -119,6 +119,34 @@ def altar_hero_classes(vocab: dict) -> np.ndarray:
     return out
 
 
+def hero_classes(vocab: dict) -> dict[int, list[int]]:
+    """Each hero type's (its type id) classes in the hero group: an altar hero's train (immediate) and a tavern hero's
+    hire (a unit target). While the hero lies dead play.BCAgent sends either as its revival at an altar
+    (View.dead_heroes), which step_bias leaves unbiased."""
+    codes = {int.from_bytes(c.encode("latin-1"), "big"): kind for c, kind in TABLE["hero"]}
+    out: dict[int, list[int]] = {}
+    for i, (oid, kind) in enumerate(vocab["orders"], start=1):
+        oid, kind = int(oid), int(kind)
+        if codes.get(oid) == kind:
+            out.setdefault(oid, []).append(i)
+    return out
+
+
+def step_bias(pair: tuple, free_hero: bool, dead=(), heroes: dict | None = None) -> np.ndarray:
+    """A biased side's bias over the order classes for a step: `pair` (class_bias without the altar heroes, with them)
+    as View.free_hero says (before the side's first hero: the first), and a dead hero's own classes (`dead`: View.
+    dead_heroes' type ids; `heroes`: hero_classes) at 0, as its revival is no second hero (bug finder 17: the hero
+    draw had leaned every revival, and with --econ-masks bit 2 the revival's money stays kept while it waits). A copy
+    only when a hero is dead."""
+    b = pair[0 if free_hero else 1]
+    ks = [k for t in dead for k in (heroes or {}).get(int(t), ())] if dead else []
+    if not ks:
+        return b
+    b = b.copy()
+    b[[k for k in ks if k < len(b)]] = 0.0
+    return b
+
+
 def draw(sigma: float, rng) -> dict[str, float]:
     """A game's bias by group: b_g ~ N(0, sigma^2), each drawn from `rng` (random.Random's gauss) in GROUPS' order."""
     return {g: float(rng.gauss(0.0, sigma)) for g in GROUPS}

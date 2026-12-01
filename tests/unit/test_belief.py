@@ -187,3 +187,35 @@ def test_adam_state_by_name_for_the_new_head(tmp_path):
     for n in ("order.2.weight", "transformer.layers.0.linear1.weight"):
         assert torch.equal(fresh.state[news[n]]["exp_avg"], opt.state[olds[n]]["exp_avg"]), n
     assert all(p not in fresh.state for p in new.belief_head.parameters())  # (the head's: from zero at its first step)
+
+
+def test_every_trained_network_gets_the_trunk_share():
+    """The learner's, the main exploiter's and the league exploiters' slot (a copy of the learner made at the launch,
+    LeagueExploiters' slot: its buffer had kept the constructor's 1 for good; bug finder 17) get the warm-up's 0, then
+    --belief-trunk; a network without the head and None are skipped."""
+    import copy
+
+    from warcraftsim.fullgame.selfplay import belief_shares
+    net = make_net()
+    xnet, slot = copy.deepcopy(net), copy.deepcopy(net)  # (the main exploiter, --league-exploiters' slot)
+    plain = make_net(belief=0)
+    args = settings(belief_trunk=0.1)
+    belief_shares(args, 5, 100, net, xnet, slot, plain, None)
+    assert all(float(m.belief_trunk) == 0.0 for m in (net, xnet, slot))  # (the warm-up: the head alone)
+    belief_shares(args, 100, 100, net, xnet, slot, None)
+    assert all(float(m.belief_trunk) == pytest.approx(0.1) for m in (net, xnet, slot))
+    belief_shares(settings(belief=0.0, belief_trunk=0.1), 200, 100, net, xnet, slot)  # (--belief 0: no share)
+    assert all(float(m.belief_trunk) == 0.0 for m in (net, xnet, slot))
+    slot.load_state_dict(copy.deepcopy(net.state_dict()))  # (LeagueExploiters.swap_in: the buffer is not in the state)
+    assert float(slot.belief_trunk) == 0.0
+
+
+def test_the_main_loop_sets_the_league_exploiters_slot():
+    """The learner's loop passes the league exploiters' slot to belief_shares (its only call site)."""
+    import inspect
+
+    from warcraftsim.fullgame import selfplay
+    src = inspect.getsource(selfplay.main)
+    calls = [line for line in src.splitlines() if "belief_shares(" in line]
+    assert len(calls) == 1 and "lxs.slot" in calls[0] and "xnet" in calls[0]
+    assert "belief_trunk.fill_" not in src

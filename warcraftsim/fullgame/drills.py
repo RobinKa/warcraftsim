@@ -262,8 +262,12 @@ def state_id(state: dict) -> str:
 
 
 class Tally:
-    """A drill game's counts for its row: the siege units placed and alive at the end, the attacker's siege units made
-    in the game, the undead's towers at the start (after the setup, step 2) and of those killed by the end."""
+    """A drill game's counts for its row: the siege units placed (drill_siege), the attacker's siege units at the start
+    (after the setup, step 2: the placed ones and the captured state's own, which 12-26% of the states hold;
+    drill_siege_start) and of those alive at the end (drill_siege_alive), the attacker's siege units made in the game,
+    the undead's towers at the start and of those killed by the end. (Bug finder 17: drill_siege_alive had read as the
+    placed ones alive; it counts the state's own too: fgself-288's S2 and S4 drills, none placed, 0.10-0.24 a drill, and
+    a probe's control games alike.)"""
 
     def __init__(self, staged: dict, races: list[str]):
         from ..protocol import fourcc
@@ -288,7 +292,7 @@ class Tally:
         return {int(i) for i in rows[keep, fx.C_ID]}
 
     def begin(self, rows) -> None:
-        """At step 2 (the setup done): the undead's towers and the placed siege units."""
+        """At step 2 (the setup done): the undead's towers and the attacker's siege units (placed, the state's own)."""
         self.towers = self._alive(rows, 1 - self.attacker, self.codes["towers"])
         self.units = self._alive(rows, self.attacker, [self.codes["siege"]])
 
@@ -296,7 +300,8 @@ class Tally:
         """The row's fields at the game's end (rows: its last units; trained: the attacker's Production.trained)."""
         towers_left = self._alive(rows, 1 - self.attacker, self.codes["towers"])
         units_left = self._alive(rows, self.attacker, [self.codes["siege"]])
-        return {"drill_stage": self.stage, "drill_siege": self.placed, "drill_siege_alive": len(self.units & units_left),
+        return {"drill_stage": self.stage, "drill_siege": self.placed, "drill_siege_start": len(self.units),
+                "drill_siege_alive": len(self.units & units_left),
                 "drill_siege_made": int((trained or {}).get(self.siege, 0)), "drill_towers": len(self.towers),
                 "drill_towers_killed": len(self.towers - towers_left), "drill_state": self.state,
                 "late_minute": self.minute}
