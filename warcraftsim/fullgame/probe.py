@@ -21,7 +21,17 @@ only this way: --z-src heuristic draws the pool's strategies of recorded heurist
 A cell (parse_cells): "RACE:PLAN[:OPPONENT]", the opponent an agent race (default undead: the probe's opponent policy,
 no target) or "ai-RACE" (the run's evaluation AI, untaxed, in the real game). Rows (selfplay.play_one): "probe_cell",
 "probe_plan" ("" in a control game), "probe_vs"; eval_key "probe <cell>" (no rated game: dashboard.ratings.players_of
-reads none of them). summary() and table() are the read-out (scripts/ops.py probe)."""
+reads none of them). summary() and table() are the read-out (scripts/ops.py probe).
+
+Drill cells (parse_drills, --probe-drills; fullgame/drills.py, docs/proposals/robotics-literature-2026-12-01.md idea 1):
+"RACE:STAGE", the question a reverse curriculum asks first: with the siege already on the field, does the policy break
+the fortress? Every game starts from a fortress state (runs/fullgame/fortress-states.jsonl) at that drill stage, the
+current policy's side the attacker (no target, z = 0), the undead the same checkpoint (or --probe-vs's); of a launch's two
+games one with the stage's siege units placed ("probe_siege" 1) and one without (0: its control, the stage's towers as
+the stage says), from the same state where it fits both games' start locations. Rows: "probe_drill" (the stage),
+"probe_siege", and the drill's counts (drills.Tally: "drill_stage", the siege units placed and alive at the end, the
+towers at the start and killed); a game no state fitted (a game from minute 0) has no "drill_stage" and is left out.
+The bar (bar()): S1 with the siege above its control by 2 SE in at least one race, else no training."""
 
 from __future__ import annotations
 
@@ -207,6 +217,23 @@ def parse_cells(spec: str) -> list[dict]:
     return out
 
 
+def parse_drills(spec: str) -> list[dict]:
+    """--probe-drills "human:S0,orc:S1" -> the drill cells: {"cell", "race" (the attacker: drills.ATTACKERS), "stage"
+    (drills.STAGES), "vs": undead, "ai": False, "drill": True}. The undead is always an agent (the built-in AI's script
+    starts anew at minute 0: no late start against it)."""
+    from . import drills
+    out = []
+    for part in (x.strip() for x in str(spec or "").split(",")):
+        if not part:
+            continue
+        bits = part.split(":")
+        if len(bits) != 2 or bits[0] not in drills.ATTACKERS or bits[1] not in drills.STAGES:
+            raise ValueError(f"drill cell {part!r}: RACE:STAGE, RACE one of {', '.join(drills.ATTACKERS)}, STAGE one of "
+                             f"{', '.join(drills.STAGES)}")
+        out.append({"cell": part, "race": bits[0], "stage": bits[1], "vs": drills.DEFENDER, "ai": False, "drill": True})
+    return out
+
+
 def launch(cells: list[dict], rng, side: int, difficulty: str = "insane") -> dict:
     """A probe burst's launch (selfplay.game_loop): a cell drawn evenly, the races by the plan side `side` (the current
     policy's), the opponent an agent or the AI (`difficulty`, the run's evaluation AI, untaxed in the real game), and which
@@ -231,6 +258,11 @@ def game(launch_: dict, n: int, cfg: dict) -> dict:
     cell = launch_["cell"]
     with_plan = (n + launch_["flip"]) % 2 == 0
     vs = "ai" if cell["ai"] else (cfg.get("probe_vs_name") or cfg.get("probe_vs") or "self")
+    if cell.get("drill"):  # (a drill cell: the game with the siege, or its control; "drill" is play_one's start, the
+        # launch holds the state its two games share)
+        return {"eval_tag": f"probe {cell['cell']}", "probe_cell": cell["cell"], "probe_plan": "",
+                "probe_drill": cell["stage"], "probe_siege": int(with_plan), "probe_vs": vs,
+                "drill": {"race": cell["race"], "stage": cell["stage"], "siege": with_plan, "launch": launch_}}
     return {"eval_tag": f"probe {cell['cell']}", "probe_cell": cell["cell"], "probe_plan": cell["plan"] if with_plan else "",
             "probe_vs": vs, **({"probe_target": target(cell["plan"])} if with_plan else {})}
 
@@ -273,31 +305,53 @@ def _block(rs: list[dict]) -> dict:
             "tier": mean(lambda r: tier(r.get("prod"), r.get("race", ""))),
             "heroes": mean(lambda r: (r.get("prod") or {}).get("heroes", 0)),
             "towers": mean(towers), "opp_tier": mean(lambda r: tier(r.get("opp_prod"), r.get("opponent_race", ""))),
-            "z_made": sum(made) / len(made) if made else math.nan}
+            "z_made": sum(made) / len(made) if made else math.nan,
+            # (a drill's: the siege units placed and of them alive at the end, the undead's towers at the start and of
+            # them killed; drills.Tally)
+            **({"siege_placed": mean(lambda r: r.get("drill_siege", 0)),
+                "siege_alive": mean(lambda r: r.get("drill_siege_alive", 0)),
+                "towers_start": mean(lambda r: r.get("drill_towers", 0)),
+                "towers_killed": mean(lambda r: r.get("drill_towers_killed", 0))}
+               if rs and any("drill_stage" in r for r in rs) else {})}
 
 
 def summary(rows) -> list[dict]:
     """The probe's rows (those with "probe_cell") -> per cell, in order of first appearance: {"cell", "plan": its plan
-    games' _block, "control": its control games', "diff" plan - control and "diff_se", "pooled": the control games of
-    every cell of the same matchup (race, opponent) pooled}."""
+    games' _block (a drill cell's: its games with the siege), "control": its control games', "diff" plan - control and
+    "diff_se", "pooled": the control games of every cell of the same matchup (race, opponent; a drill's: and its stage)
+    pooled, "drill": a drill cell's stage, "unset": its games no state fitted (left out)}."""
     by: dict[str, dict[str, list]] = {}
     matchup: dict[tuple, list] = defaultdict(list)
+    unset: dict[str, int] = defaultdict(int)
     for r in rows:
         cell = r.get("probe_cell")
         if not cell:
             continue
         got = by.setdefault(cell, {"plan": [], "control": []})
-        got["plan" if r.get("probe_plan") else "control"].append(r)
-        if not r.get("probe_plan"):
-            matchup[(r.get("race"), r.get("opponent_race"), r.get("probe_vs") == "ai")].append(r)
+        if r.get("probe_drill") and not r.get("drill_stage"):  # (no state fitted: a game from minute 0, not the drill's)
+            unset[cell] += 1
+            continue
+        with_ = bool(r.get("probe_plan") or r.get("probe_siege"))
+        got["plan" if with_ else "control"].append(r)
+        if not with_:
+            matchup[(r.get("race"), r.get("opponent_race"), r.get("probe_vs") == "ai", r.get("probe_drill") or "")].append(r)
     out = []
     for cell, got in by.items():
         p, c = _block(got["plan"]), _block(got["control"])
-        some = (got["plan"] or got["control"])[0]
-        pooled = _block(matchup[(some.get("race"), some.get("opponent_race"), some.get("probe_vs") == "ai")])
+        some = (got["plan"] or got["control"] or [{}])[0]
+        pooled = _block(matchup[(some.get("race"), some.get("opponent_race"), some.get("probe_vs") == "ai",
+                                 some.get("probe_drill") or "")])
         out.append({"cell": cell, "plan": p, "control": c, "diff": p["score"] - c["score"],
-                    "diff_se": math.sqrt(p["se"] ** 2 + c["se"] ** 2), "pooled": pooled})
+                    "diff_se": math.sqrt(p["se"] ** 2 + c["se"] ** 2), "pooled": pooled,
+                    "drill": some.get("probe_drill") or "", "unset": unset[cell]})
     return out
+
+
+def bar(cells: list[dict], stage: str = "S1", sigmas: float = 2.0) -> list[str]:
+    """The drill probe's verdict: the drill cells at `stage` whose score with the siege is above their control's by
+    `sigmas` SE or more (none: siege does not break the fortress with this policy's control; no training)."""
+    return [c["cell"] for c in cells if c.get("drill") == stage and c["diff_se"] > 0
+            and not math.isnan(c["diff"]) and c["diff"] / c["diff_se"] >= sigmas]
 
 
 def table(cells: list[dict]) -> str:
@@ -311,14 +365,23 @@ def table(cells: list[dict]) -> str:
             return ""
         return (f"siege {b['siege']:.1f} ({b['siege_games']:.0%}) tier {b['tier']:.2f} heroes {b['heroes']:.1f} | "
                 f"opp towers {b['towers']:.1f} tier {b['opp_tier']:.2f} | {b['minutes']:.1f} min, ties {b['ties']}")
-    lines = [f"{'cell':34} {'plan':19} {'control':19} {'diff':>13}  {'pooled control':19}"]
+    def drill(b: dict) -> str:  # (a drill's: what was placed and what it did)
+        return (f" | siege placed {b['siege_placed']:.1f} alive {b['siege_alive']:.1f} | towers {b['towers_start']:.1f}"
+                f" killed {b['towers_killed']:.1f}") if b["n"] and "siege_placed" in b else ""
+    lines = [f"{'cell':34} {'plan / siege':19} {'control':19} {'diff':>13}  {'pooled control':19}"]
     for c in cells:
         d, se = c["diff"], c["diff_se"]
         diff = "-" if math.isnan(d) else f"{d:+.3f} ({d / se:+.1f} SE)" if se > 0 else f"{d:+.3f}"
-        lines.append(f"{c['cell']:34} {sc(c['plan']):19} {sc(c['control']):19} {diff:>13}  {sc(c['pooled']):19}")
+        lines.append(f"{c['cell']:34} {sc(c['plan']):19} {sc(c['control']):19} {diff:>13}  {sc(c['pooled']):19}"
+                     + (f"  ({c['unset']} without a state, left out)" if c.get("unset") else ""))
         p = c["plan"]
         if p["n"]:
-            lines.append(f"  plan:    {dev(p)} | target made {p['z_made']:.0%}")
+            lines.append(f"  {'siege:  ' if c.get('drill') else 'plan:   '} {dev(p)}"
+                         + (drill(p) if c.get("drill") else f" | target made {p['z_made']:.0%}"))
         if c["control"]["n"]:
-            lines.append(f"  control: {dev(c['control'])}")
+            lines.append(f"  control: {dev(c['control'])}{drill(c['control'])}")
+    if any(c.get("drill") == "S1" for c in cells):
+        got = bar(cells)
+        lines.append("bar (S1 with the siege above its control by 2 SE in a race): "
+                     + (f"PASSED by {', '.join(got)}" if got else "not passed (no training)"))
     return "\n".join(lines)

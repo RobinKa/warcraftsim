@@ -20,6 +20,8 @@ dashboard's ratings. budget: what the end of a run's step budget takes, in order
 fork-check: after a fork or a resume, its log's notes, its launch's code and the command that points the box at it.
 probe: a probe burst (burst_prep.py --probe-plans, fullgame/probe.py): each cell's score with its plan and without (its
 control), +- 1.96 SE, the difference in SEs, the matchup's controls pooled, and the sides' siege units, tiers and towers.
+A drill cell's (--probe-drills, fullgame/drills.py): with the siege placed and without, the siege units placed and alive
+at the end, the undead's towers at the start and killed, and the bar (S1 above its control by 2 SE in a race).
 """
 
 from __future__ import annotations
@@ -565,7 +567,8 @@ def cmd_probe(a) -> int:
     except (OSError, ValueError):
         spec = {}
     print(f"{a.burst} | worker {'RUNNING PID ' + str(W[0][0]) if W else 'gone'} | probe rows {len(rs)}"
-          + (f" | plans {spec.get('plans')} vs {spec.get('vs')}" if spec else ""))
+          + (f" | plans {spec.get('plans') or '-'}" + (f" drills {spec['drills']}" if spec.get("drills") else "")
+             + f" vs {spec.get('vs')}" if spec else ""))
     print(probe.table(probe.summary(rs)) if rs else "no probe rows yet")
     return 0
 

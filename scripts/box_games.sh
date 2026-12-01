@@ -15,7 +15,8 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15)
 git archive "$COMMIT" -- warcraftsim scripts native pyproject.toml | "${SSH[@]}" "$BOX" 'cd ~/warcraftsim && tar -x -m -f -'
 (cd "$CHECKOUT" && rsync -a -R -e "${SSH[*]}" build/shim/w3shim.dll build/shim/w3launch.exe "$BOX:warcraftsim/")
 if [ -n "${RUN:-}" ]; then
-  STATES=$(python3 -c 'import json,os,sys; c=json.load(open(f"runs/{sys.argv[1]}/run.json"))["config"].get("late_states") or []; print(" ".join(p for p in (x.split(":")[0] for x in (c if isinstance(c,list) else str(c).split(","))) if os.path.exists(p)))' "$RUN")
+  # (and --drills' fortress states: without them the box plays no drill, fullgame/drills.available)
+  STATES=$(python3 -c 'import json,os,sys; k=json.load(open(f"runs/{sys.argv[1]}/run.json"))["config"]; c=k.get("late_states") or []; c=(c if isinstance(c,list) else str(c).split(",")) + ([k["drill_states"]] if k.get("drills") and k.get("drill_states") else []); print(" ".join(p for p in (x.split(":")[0] for x in c) if os.path.exists(p)))' "$RUN")
   [ -z "$STATES" ] || rsync -a -R -e "${SSH[*]}" $STATES "$BOX:warcraftsim/"
 fi
 HERE=$(cd "$CHECKOUT" && PYTHONPATH=. "$ROOT/.venv/bin/python" -c 'from warcraftsim.fullgame import wire; print(wire.code_version())')
