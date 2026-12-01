@@ -26,6 +26,18 @@ by 2 SE in a race, else no training).
     python scripts/burst_prep.py burst-drills fgself-286 runs/fgself-269/averaged/ema-0000000026967686.pt \\
         --probe-drills human:S0,human:S1,orc:S0,orc:S1,nightelf:S0,nightelf:S1
 
+Policy specs (fullgame/policyspec.py: a .json in place of a checkpoint, by convention under runs/fullgame/specs/): an
+EVAL, or CURRENT, may be a spec, a checkpoint with a hero rule, a race router (a network by race), a fixed bias. Each is
+checked here (its checkpoints there, its heroes in SOURCE_RUN's vocabulary); a spec as CURRENT copies its base (a router:
+its human network) as the burst's checkpoint, which only starts the worker, and run.json's current_spec makes the
+current policy's sides play the spec. Its ratings name: "spec avg <the file's stem>".
+
+    python scripts/burst_prep.py burst-levers fgself-288 runs/fgself-269/averaged/ema-0000000026967686.pt \\
+        runs/fullgame/specs/269ema-heropick.json runs/fullgame/specs/router-1201.json \\
+        runs/fullgame/specs/router-1201-heropick.json
+
+(docs/specs/ holds these three.)
+
 --runs DIR: the runs folder (default runs; a dry run into a temporary folder holding a copy of SOURCE_RUN's files).
 """
 import argparse
@@ -72,6 +84,21 @@ def drill_check(spec: str, config: dict, states: Path) -> list[str]:
     return [f"{c['cell']}: no {c['race']} state of {map_name} in {states}" for c in cells if not got.get(c["race"])]
 
 
+def spec_check(policies: list[str], vocab: dict) -> list[str]:
+    """The policy specs among the burst's policies (policyspec.is_spec): each parsed, its checkpoints there, its heroes in
+    the vocabulary -> the problems (none: [])."""
+    from warcraftsim.fullgame import policyspec
+    out = []
+    for p in policies:
+        if not policyspec.is_spec(p):
+            continue
+        try:
+            out += policyspec.problems(policyspec.load(p, root=Path.cwd()), vocab)
+        except ValueError as e:
+            out.append(str(e))
+    return out
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawTextHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -102,12 +129,22 @@ def main(argv: list[str]) -> int:
     if bad:
         print("probe: " + "\n  ".join(["the cells do not fit:", *bad]))
         return 1
+    bad = spec_check([a.current, *a.evals, a.probe_vs], json.loads((a.runs / a.src / "vocab.json").read_text()))
+    if bad:
+        print("policy specs: " + "\n  ".join(["they do not fit:", *bad]))
+        return 1
     d = a.runs / a.name
     (d / "checkpoints").mkdir(parents=True, exist_ok=False)
     shutil.copy(a.runs / a.src / "vocab.json", d / "vocab.json")
     cur = a.current
-    dest = Path(cur).name if Path(cur).stem.isdigit() else f"{0:015d}1.pt"  # (the worker reads <steps>.pt only)
-    shutil.copy(cur, d / "checkpoints" / dest)
+    ck = cur
+    c.pop("current_spec", None)
+    from warcraftsim.fullgame import policyspec
+    if policyspec.is_spec(cur):  # (its base, or its router's human network, starts the worker: "current" plays the spec)
+        ck = policyspec.networks(policyspec.load(cur, root=Path.cwd()))[0]
+        c["current_spec"] = cur
+    dest = Path(ck).name if Path(ck).stem.isdigit() else f"{0:015d}1.pt"  # (the worker reads <steps>.pt only)
+    shutil.copy(ck, d / "checkpoints" / dest)
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs="0.4", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)

@@ -1,0 +1,3 @@
+{"base": "runs/fgself-269/averaged/ema-0000000026967686.pt",
+ "hero_picks": "best-2026-12-01",
+ "note": "269's EMA with the hero rule: before its first hero only the matchup's best (orc Far Seer, human Archmage, night elf Demon Hunter vs human and orc and Priestess vs night elf and undead, undead Dreadlord vs human and undead and Death Knight vs orc and night elf). docs/proposals/rating-levers-2026-12-01.md, Deeper breakdowns 2"}

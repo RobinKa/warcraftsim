@@ -1,0 +1,6 @@
+{"router": {"human": "runs/fgself-269/averaged/ema-0000000026967686.pt",
+            "orc": "runs/fgself-252/averaged/swa-17-27.pt",
+            "undead": "runs/fgself-288/averaged/ema-0000000026971149.pt",
+            "nightelf": "runs/fgself-261/averaged/swa-17-27.pt"},
+ "hero_picks": "best-2026-12-01",
+ "note": "the race router (router-1201) with the hero rule (best-2026-12-01)"}
