@@ -53,6 +53,9 @@ _AVG = re.compile(r"(fgself-[\w.-]+)/averaged/([\w.-]+)\.pt")
 _VS_AVG = re.compile(r"vs (fgself-[\w.-]+)/([\w.-]+)\.pt")
 _SOUP = re.compile(r"(?:soups|fullgame)/(soup[\w.-]*)\.pt")  # (a model soup, the mean of several runs' averages:
 # scripts/soup.py, runs/fullgame/soups/; "soup avg <name>", an average of its own)
+_SPEC = re.compile(r"(?:^|[/ ])([\w.-]+)\.json$")  # (a policy spec, fullgame/policyspec.py: a checkpoint with rules, a
+# router by race; its path "runs/fullgame/specs/x.json" or a head-to-head tag "vs fullgame/x.json": "spec avg x", a player
+# of its own named by the file's stem, an "average" in the tables as a soup is)
 _HANDICAP = re.compile(r"\(real, agent -(\d+)%\)")  # (selfplay --eval-handicap's opponent name)
 # a policy's name in parts: "fgself-236/53275744" (a checkpoint), "fgself-236 avg swa-43-53" (a weight average),
 # "fgself-238 h3" (a run's policy in its hour 3), each with " +shops", " +z", " +zg" or " +human" after it or not
@@ -74,6 +77,9 @@ ALIASES = ".gauntlet-aliases.json"
 
 def checkpoint_name(path: str) -> str | None:
     """'runs/fgself-102/checkpoints/0000000011841833.pt' or 'fgself-102/0000000011841833.pt' -> 'fgself-102/11841833'."""
+    s = _SPEC.search(path)
+    if s:  # (a policy spec, or a burst's head-to-head tag of one)
+        return f"spec avg {s.group(1)}"
     a = _AVG.search(path)
     if a:
         return f"{a.group(1)} avg {a.group(2)}"
@@ -375,8 +381,9 @@ class Ratings:
     def _neutral(self, run: str) -> int:
         """A run's --neutral (0: none, or no run.json; a soup's: its runs', all with the wares)."""
         cache = self.__dict__.setdefault("_neutrals", {})
-        if run == "soup":  # (scripts/soup.py's "soup avg <name>": the mean of runs that bought from the shops; with
-            return 2       # 0 its games as an evaluation were a "+shops" player of their own)
+        if run in ("soup", "spec"):  # (scripts/soup.py's "soup avg <name>": the mean of runs that bought from the shops;
+            return 2  # with 0 its games as an evaluation were a "+shops" player of their own. A policy spec's, "spec avg
+            # <name>": today's checkpoints, all with the wares)
         if run not in cache:
             try:
                 cache[run] = int(json.loads((self.runs_dir / run / "run.json").read_text()).get("config", {}).get("neutral") or 0)

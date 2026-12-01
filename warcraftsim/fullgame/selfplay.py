@@ -63,6 +63,7 @@ from . import features as fx
 from . import modes as zmodes
 from . import late as late_game
 from . import probe as probe_mod
+from . import policyspec
 from . import scenarios
 from . import strategy as strat
 from .collect import claim_slot
@@ -3009,6 +3010,22 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             trajs[s] = Trajectory(cfg, out_q, {"worker": wid, "opponent": opp["name"], "learner": "league-exploiter",
                                                "lx": opp["lx"],
                                                **({"version": xv} if (xv := exploiter_version(keys[s])) is not None else {})})
+    # a policy spec (policyspec.py: a burst's evaluation policy, head-to-head opponent or current policy given as a .json):
+    # each of its sides plays its network for the side's race (its base, or its router's), its hero rule and its fixed
+    # bias (below, with --explore-bias's). The hero rule (a spec's hero_picks; --hero-picks on every agent side of a
+    # training game, the learner's, its past snapshots' and exploiters'; the built-in AI's and the hand-written player's
+    # sides have no view): before the side's first hero only the table's (View.hero_pick, that side's own view)
+    specs = policyspec.side_specs(cfg, keys, train) if bots else {}
+    for s, sp in specs.items():
+        keys[s] = policyspec.network(sp, races[s])
+    hero_pick: dict[int, str] = {}
+    for s in bots:
+        table = specs[s]["hero_picks"] if s in specs else cfg.get("hero_picks") if train else None
+        code = policyspec.pick(table, races[s], races[1 - s]) if table else None
+        mask = policyspec.hero_mask(vocab, code) if code else None
+        if mask is not None:
+            bots[s].view.hero_pick = mask
+            hero_pick[s] = code
     # strategy conditioning (--z-pool): --z-share of the learner's trained sides play toward a strategy drawn for
     # their race (and their opponent's, when the pool has some): the global vector's strategy block, and a
     # reward for the items made by now, theirs against the strategy's (strategy.mismatch); none in evaluation
@@ -3193,7 +3210,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
                                      and opp.get("kind") in ("self", "past", "exploiter"))),
                             spells=float(cfg.get("spell_lesson", 0.0) or 0.0),
                             attacks=float(cfg.get("attack_lesson", 0.0) or 0.0),
-                            hero_weights=hero_weights(cfg.get("first_hero_weights", "")),
+                            hero_weights=policyspec.teacher_weights(hero_weights(cfg.get("first_hero_weights", "")),
+                                                                    hero_pick.get(s), races[s]),  # (the hero rule's)
                             hunt_press=hunt_press_from(cfg, late_start),
                             creep_cap=int(cfg.get("creep_lesson_cap", 0) or 0),
                             creep_until=creep_lesson_until(cfg, late_start),
@@ -3254,6 +3272,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         groups = xplore.class_groups(vocab)
         explore[side] = (xplore.class_bias(groups, explore_b, xplore.altar_hero_classes(vocab)),
                          xplore.class_bias(groups, explore_b))
+    explore.update({s: pair for s, sp in specs.items() if (pair := policyspec.bias_pair(vocab, sp["bias"])) is not None})
+    # (a policy spec's fixed bias on its own sides: decoded by an Inference(explore=True), the evaluation worker's)
     explore_heroes = xplore.hero_classes(vocab) if explore else None  # (a dead hero's revival: unbiased, step_bias)
     values, scale = worker_valued(cfg["values"], cfg.get("worker_value", 1.0)), cfg["shaping_scale"]  # (--worker-value)
     shaping = opp.get("shaping", cfg["shaping"])  # (the potential goes back to 0 with the weight it was paid with)
@@ -3586,6 +3606,10 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         **({"max_own": bots[side].view.max_own, "max_ent": bots[side].view.max_ent} if side in bots else {}),
         **({"shared_noise": shared_noise} if cfg.get("shared_noise", 0.0) > 0 else {}),
         **({"explore_bias": xplore.episode_value(explore_b)} if explore_ok else {}),  # (--explore-bias: None, unbiased)
+        # (a policy spec's sides: the spec, the network its race played; the hero rule's first hero by side)
+        **({"spec": {str(s): {"name": sp["name"], "net": policyspec.rel(keys[s])} for s, sp in specs.items()}}
+           if specs else {}),
+        **({"hero_pick": {str(s): c for s, c in hero_pick.items()}} if hero_pick else {}),
         **({"z_build": builders[side].log, "z_refusals": builders[side].why,
             "z_blocked": {c: dict(v) for c, v in builders[side].blocked.items()}} if side in builders else {}),
         **({"z_modes": trackers[side].report()} if side in trackers else {}),
@@ -6621,6 +6645,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--first-hero-weights", default="", help="the teacher's first hero (a game without a target) drawn with "
                     "these weights, e.g. Ofar:4,Hamg:4 (others 1; empty: a third each, as before). Audit 20: the first hero "
                     "decided orc and human games (Far Seer 0.93 against 0.40-0.62, Archmage 0.95 against ~0.77)")
+    ap.add_argument("--hero-picks", default="", help="the hero rule (policyspec.py) on every agent side of the training "
+                    "games (the learner's, its past snapshots' and exploiters'; never the built-in AI's): until the side's "
+                    "first hero is trained or hired, every other hero class is masked (altar and tavern), so its first "
+                    "hero is the table's. A preset (best-2026-12-01: orc Far Seer, human Archmage, night elf Demon Hunter "
+                    "vs human and orc and Priestess vs night elf and undead, undead Dreadlord vs human and undead and Death "
+                    "Knight vs orc and night elf), a JSON object {own race: hero code or {opponent race: hero code}} or "
+                    "its file. The teacher's first hero lesson follows it. Empty: off")
     ap.add_argument("--attack-lesson", type=float, default=0.0, help="X (with --teach): attacks on a unit where the "
                     "engine's attack-move picks last (workers have its lowest priority; the policy attack-moves, ~1%% of "
                     "its attacks on a unit): an enemy worker in reach of the side's army with no enemy army unit near it, "
@@ -7339,6 +7370,14 @@ def main(argv: list[str] | None = None) -> int:
         xplore.spec(args.explore_bias)
     except ValueError as e:
         ap.error(str(e))
+    try:  # (--hero-picks: the table checked before any game starts; its heroes in the vocabulary, below)
+        policyspec.hero_picks(args.hero_picks)
+    except ValueError as e:
+        ap.error(f"--hero-picks: {e}")
+    for c in args.eval_checkpoints or []:  # (a policy spec is the evaluation worker's: scripts/burst_prep.py)
+        if policyspec.is_spec(c):
+            ap.error(f"--eval-checkpoints {c}: a policy spec plays in a burst (scripts/burst_prep.py, the evaluation "
+                     f"worker), not in the run's own evaluation games")
     fx.ACTIVE_F = args.features  # (the cloning loss's data workers fork from here: they inherit it)
     os.environ["WARCRAFTSIM_FEATURES"] = str(args.features)  # (and processes started anew: actors, videos)
     if args.valid_mask and args.inputs < 2:
@@ -7460,6 +7499,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.value_warmup < 0:  # a value head BC trained on these rewards needs only a short warm-up
         args.value_warmup = 2 if trained_for == ours else 10
     (run_dir / "vocab.json").write_text(json.dumps(vocab))
+    if args.hero_picks:  # (a hero with no class in the run's vocabulary would leave its side no first hero)
+        bad = policyspec.pick_problems(policyspec.hero_picks(args.hero_picks), vocab)
+        if bad:
+            raise SystemExit("--hero-picks: " + "; ".join(bad))
+        print(f"--hero-picks {args.hero_picks}: the first hero of every agent side of the training games is "
+              f"{policyspec.hero_picks(args.hero_picks)}", flush=True)
     ref = copy.deepcopy(net).eval() if args.ref_kl > 0 else None
     if ref is not None:
         for p in ref.parameters():
@@ -7856,6 +7901,9 @@ def main(argv: list[str] | None = None) -> int:
            "real_share": args.real_share, "curriculum_below": args.curriculum_below, "real_map": args.real_map, "infer_batch": 64, "infer_streams": args.infer_streams, "infer_pipeline": args.infer_pipeline,
            "infer_fuse": args.infer_fuse, "game_cuts": args.game_cuts, "shared_noise": args.shared_noise,
            "explore_bias": list(xplore.spec(args.explore_bias) or ()) or None,  # (--explore-bias: [P, SIGMA], None off)
+           # (--hero-picks: {own race: {opponent race: hero}}, policyspec.hero_picks; only when on, so the remote actors'
+           # settings, which the gateway sends them, are as before without it)
+           **({"hero_picks": policyspec.hero_picks(args.hero_picks)} if args.hero_picks else {}),
            "unit_credit": args.unit_credit, "unit_gamma": args.unit_gamma, "upgo": args.upgo,
            "hero_level_value": args.hero_level_value,
            "features": args.features, "eval_checkpoints": [str(c) for c in args.eval_checkpoints or []],

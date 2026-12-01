@@ -1,0 +1,501 @@
+"""Policy specs (fullgame/policyspec.py) and the hero rule, on the CPU: the spec's parsing, the router's network by the side's
+race, the hero rule's mask in View.step (only the table's hero before the side's first, every hero after; the other side
+and a view without the rule as before), the fixed bias on the spec's own side, the ratings' and the burst's names,
+--hero-picks on the training games' agent sides alone, and nothing changed without a spec or the flag."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from warcraftsim import paths  # noqa: E402
+from warcraftsim.dashboard import ratings  # noqa: E402
+from warcraftsim.fullgame import explore as X  # noqa: E402
+from warcraftsim.fullgame import evalworker, featnative, play, policyspec, selfplay  # noqa: E402
+from warcraftsim.fullgame import features as fx  # noqa: E402
+
+ROOT = paths.REPO_ROOT
+SRC = (ROOT / "warcraftsim" / "fullgame" / "selfplay.py").read_text()
+
+
+def code(s: str) -> int:
+    return int.from_bytes(s.encode(), "big")
+
+
+def _script(name: str):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# a vocabulary with every kind of hero order: altar trains (immediate), a tavern hire (unit), an altar hero's unit form
+VOCAB = {"types": [code(c) for c in ("htow", "halt", "hpea", "Hamg", "Hpal", "ntav", "ogre", "oalt", "opeo")],
+         "current_orders": [], "upgrades": [],
+         "orders": [[code("Hamg"), fx.IMMEDIATE], [code("Hpal"), fx.IMMEDIATE], [code("Hmkg"), fx.IMMEDIATE],
+                    [code("hfoo"), fx.IMMEDIATE], [code("Nalc"), fx.UNIT], [code("Hamg"), fx.UNIT],
+                    [fx.HARVEST, fx.UNIT], [code("Ofar"), fx.IMMEDIATE], [code("Obla"), fx.IMMEDIATE],
+                    [code("hkee"), fx.IMMEDIATE], [code("Rhme"), fx.IMMEDIATE]]}
+HAMG, HPAL, HMKG, HFOO, NALC, HAMG_U, HARV, OFAR, OBLA, HKEE, RHME = range(1, 12)
+
+
+def _write(path: Path, obj) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj))
+    return path
+
+
+def _ckpts(tmp_path: Path) -> dict:
+    out = {}
+    for r in policyspec.RACES:
+        p = tmp_path / "ck" / f"{r}.pt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        out[r] = str(p)
+    return out
+
+
+# ---- the hero rule's table ----------------------------------------------------------------------------------------
+
+def test_hero_picks_preset_and_forms(tmp_path):
+    t = policyspec.hero_picks("best-2026-12-01")
+    assert t["orc"] == {r: "Ofar" for r in policyspec.RACES} and t["human"] == {r: "Hamg" for r in policyspec.RACES}
+    assert t["nightelf"] == {"human": "Edem", "orc": "Edem", "nightelf": "Emoo", "undead": "Emoo"}
+    assert t["undead"] == {"human": "Udre", "orc": "Udea", "nightelf": "Udea", "undead": "Udre"}
+    assert policyspec.pick(t, "undead", "orc") == "Udea" and policyspec.pick(t, "nightelf", "undead") == "Emoo"
+    assert policyspec.hero_picks("") is None and policyspec.hero_picks(None) is None
+    j = policyspec.hero_picks('{"orc": "Ofar", "undead": {"human": "Udre"}}')
+    assert j == {"orc": {r: "Ofar" for r in policyspec.RACES}, "undead": {"human": "Udre"}}
+    assert policyspec.pick(j, "undead", "orc") is None and policyspec.pick(j, "human", "orc") is None  # (no rule)
+    f = _write(tmp_path / "picks.json", {"human": "Nalc"})  # (a tavern hero: any race's)
+    assert policyspec.hero_picks(str(f)) == {"human": {r: "Nalc" for r in policyspec.RACES}}
+    assert policyspec.hero_picks(t) == t  # (a table as it is)
+    for bad in ('{"elves": "Emoo"}', '{"orc": {"martians": "Ofar"}}', '{"orc": "Hamg"}', '{"orc": "hfoo"}',
+                '{"human": "Rhme"}', "no-such-preset", "[1]"):
+        with pytest.raises(ValueError):
+            policyspec.hero_picks(bad)
+
+
+def test_hero_mask_keeps_only_the_picks_classes():
+    m = policyspec.hero_mask(VOCAB, "Hamg")
+    assert m.dtype == bool and m.shape == (len(VOCAB["orders"]) + 1,)
+    assert [i for i in range(len(m)) if not m[i]] == [HPAL, HMKG, NALC, OFAR, OBLA]  # (altar and tavern alike)
+    assert m[HAMG] and m[HAMG_U] and m[0] and m[HFOO] and m[HARV] and m[HKEE] and m[RHME]
+    t = policyspec.hero_mask(VOCAB, "Nalc")
+    assert [i for i in range(len(t)) if not t[i]] == [HAMG, HPAL, HMKG, HAMG_U, OFAR, OBLA]
+    assert policyspec.hero_mask(VOCAB, "Emoo") is None and policyspec.hero_mask(VOCAB, None) is None  # (no class)
+    assert policyspec.pick_problems(policyspec.hero_picks("best-2026-12-01"), VOCAB) == [
+        f"hero {c}: no order class in the vocabulary" for c in ("Edem", "Emoo", "Udea", "Udre")]
+
+
+# ---- the spec file ------------------------------------------------------------------------------------------------
+
+def test_load_a_base_spec_and_a_router(tmp_path):
+    ck = _ckpts(tmp_path)
+    s = policyspec.load(_write(tmp_path / "specs" / "269-hero.json",
+                               {"base": ck["human"], "hero_picks": "best-2026-12-01", "bias": {"tier": 0.5, "shop": 0},
+                                "note": "269's EMA with the hero rule"}))
+    assert s["name"] == "269-hero" and s["base"] == ck["human"] and s["router"] is None
+    assert s["hero_picks"] == policyspec.hero_picks("best-2026-12-01") and s["bias"] == {"tier": 0.5}
+    assert all(policyspec.network(s, r) == ck["human"] for r in policyspec.RACES) and policyspec.networks(s) == [ck["human"]]
+    r = policyspec.load(_write(tmp_path / "specs" / "router.json", {"router": ck}))
+    assert r["base"] is None and r["hero_picks"] is None and r["bias"] is None
+    assert [policyspec.network(r, x) for x in policyspec.RACES] == [ck[x] for x in policyspec.RACES]
+    same = policyspec.load(_write(tmp_path / "specs" / "two.json", {"router": {**ck, "orc": ck["human"]}}))
+    assert policyspec.networks(same) == [ck["human"], ck["undead"], ck["nightelf"]]
+    rel = policyspec.load(_write(tmp_path / "specs" / "rel.json", {"base": "ck/human.pt"}), root=tmp_path)
+    assert rel["base"] == str(tmp_path / "ck/human.pt")  # (relative paths: the repository's, or `root`)
+    assert policyspec.problems(r, VOCAB) == [] and policyspec.problems(s, None) == []
+    gone = policyspec.load(_write(tmp_path / "specs" / "gone.json", {"base": str(tmp_path / "nope.pt"),
+                                                                     "hero_picks": {"nightelf": "Emoo"}}))
+    assert policyspec.problems(gone, VOCAB) == [f"gone: checkpoint {tmp_path / 'nope.pt'} missing",
+                                                "gone: hero Emoo: no order class in the vocabulary"]
+
+
+@pytest.mark.parametrize("obj", [{}, {"base": "a.pt", "router": {}}, {"router": {"human": "a.pt"}}, {"base": ""},
+                                 {"base": "a.pt", "extra": 1}, {"base": "a.pt", "bias": {"armies": 1.0}},
+                                 {"base": "a.pt", "bias": {"tier": 99.0}}, {"base": "a.pt", "hero_picks": {"orc": "Hamg"}},
+                                 [1, 2]])
+def test_a_spec_that_does_not_fit(tmp_path, obj):
+    with pytest.raises(ValueError):
+        policyspec.load(_write(tmp_path / "bad.json", obj))
+
+
+def test_a_specs_name_is_a_ratings_name(tmp_path):
+    with pytest.raises(ValueError):
+        policyspec.load(_write(tmp_path / "a spec.json", {"base": "a.pt"}))
+    assert policyspec.is_spec("runs/fullgame/specs/x.json") and not policyspec.is_spec("runs/x/ema-1.pt")
+    assert not policyspec.is_spec("current") and not policyspec.is_spec(None)
+
+
+def test_side_specs_by_key(tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "specs" / "r.json", {"router": ck}))
+    q = str(_write(tmp_path / "specs" / "cur.json", {"base": ck["orc"]}))
+    keys = {0: "current", 1: p}
+    assert set(policyspec.side_specs({}, keys, False)) == {1}
+    got = policyspec.side_specs({"current_spec": q}, keys, False)
+    assert got[0]["name"] == "cur" and got[1]["name"] == "r"
+    assert set(policyspec.side_specs({"current_spec": q}, keys, True)) == {1}  # (a training game's current: the learner)
+    assert policyspec.side_specs({}, {0: "current", 1: str(ck["orc"])}, False) == {}
+
+
+def test_teacher_weights_follow_the_rule():
+    w = {"Ofar": 4.0}
+    assert policyspec.teacher_weights(w, None, "orc") is w and policyspec.teacher_weights(w, "Nalc", "human") is w
+    assert policyspec.teacher_weights(w, "Ofar", "orc") == {"Obla": 0.0, "Ofar": 1.0, "Otch": 0.0}
+    assert policyspec.teacher_weights({}, "Hblm", "human") == {}  # (not a teacher's first hero: its draw as it was)
+
+
+# ---- the hero rule in View.step -----------------------------------------------------------------------------------
+
+def _unit(i: int, owner: int, flags: int = 0, typ: str = "hfoo") -> np.ndarray:
+    r = np.zeros(fx.ROW_COLS, np.int64)
+    r[fx.C_ID], r[fx.C_TYPE], r[fx.C_OWNER], r[fx.C_X], r[fx.C_Y] = i, code(typ), owner, -2000 + 3000 * owner + 10 * i, 0
+    r[fx.C_HP] = r[fx.C_MAXHP] = 400
+    r[fx.C_FLAGS], r[fx.C_VIS] = flags, 3
+    return r
+
+
+def _base(hero: str | None = None, flags: int = fx.HERO) -> np.ndarray:
+    rows = [_unit(1, 0, fx.STRUCTURE, "htow"), _unit(2, 0, fx.STRUCTURE, "halt"), _unit(3, 0, fx.WORKER, "hpea"),
+            _unit(11, 1, fx.STRUCTURE, "ogre"), _unit(12, 1, fx.STRUCTURE, "oalt"), _unit(13, 1, fx.WORKER, "opeo")]
+    if hero:
+        rows.append(_unit(5, 0, flags, hero))
+    return np.stack(rows)
+
+
+def _costs() -> np.ndarray:
+    c = np.zeros((len(VOCAB["orders"]) + 1, 3), np.int64)
+    c[[HAMG, HPAL, HMKG, HAMG_U, OFAR, OBLA]] = (425, 100, 5)
+    c[HFOO], c[NALC], c[HKEE], c[RHME] = (135, 0, 2), (425, 135, 5), (320, 210, 0), (100, 50, 0)
+    return c
+
+
+ME = np.asarray([0, 0, 2000, 800, 5, 30, 0])
+NO_EVENTS = np.zeros((0, 5), np.int64)
+
+
+@pytest.fixture(params=["native", "python"])
+def view_path(request, monkeypatch):
+    if request.param == "python":
+        monkeypatch.setattr(featnative, "lib", lambda: None)
+    elif featnative.lib() is None:
+        pytest.skip("no featnative library")
+    return request.param
+
+
+def test_the_hero_rule_until_the_first_hero(view_path):
+    enc = fx.Encoder(VOCAB, _costs())
+    plain, ruled, other = enc.view(0, 1.0, [0, 1]), enc.view(0, 1.0, [0, 1]), enc.view(1, -1.0, [0, 1])
+    ruled.hero_pick = policyspec.hero_mask(VOCAB, "Hamg")
+    a = plain.step(_base(), ME, NO_EVENTS, 0)["avail"]
+    b = ruled.step(_base(), ME, NO_EVENTS, 0)["avail"]
+    o = other.step(_base(), ME, NO_EVENTS, 0)["avail"]
+    assert a.all() and o.all()  # (no rule: every hero, as before; the other side's view untouched)
+    assert [i for i in range(len(b)) if not b[i]] == [HPAL, HMKG, NALC, OFAR, OBLA]
+    assert ruled.free_hero and plain.free_hero
+    # once the side has its first hero: every hero again (a living one, a dead one, one in training, a hire on its way)
+    for rows, setup in ((_base("Hpal"), None), (_base("Hmkg", fx.HERO | fx.DEAD), None),
+                        (_base(), lambda v: v.making.__setitem__(2, (2, code("Hamg")))),
+                        (_base(), lambda v: setattr(v, "hiring_heroes", frozenset({code("Nalc")})))):
+        v = enc.view(0, 1.0, [0, 1])
+        v.hero_pick = policyspec.hero_mask(VOCAB, "Hamg")
+        if setup is not None:
+            v.step(_base(), ME, NO_EVENTS, 0)
+            setup(v)
+        got = v.step(rows, ME, NO_EVENTS, 1)["avail"]
+        q = enc.view(0, 1.0, [0, 1])
+        if setup is not None:
+            q.step(_base(), ME, NO_EVENTS, 0)
+            setup(q)
+        want = q.step(rows, ME, NO_EVENTS, 1)["avail"]
+        assert np.array_equal(got, want) and not v.free_hero
+
+
+def test_the_hero_rule_without_the_cost_mask(view_path):
+    """An encoder without costs (no availability mask): before the first hero the rule's mask is the step's."""
+    enc = fx.Encoder(VOCAB)
+    v = enc.view(0, 1.0, [0, 1])
+    assert v.step(_base(), ME, NO_EVENTS, 0)["avail"] is None
+    v.hero_pick = policyspec.hero_mask(VOCAB, "Hamg")
+    got = v.step(_base(), ME, NO_EVENTS, 1)["avail"]
+    assert np.array_equal(got, v.hero_pick) and got is not v.hero_pick
+    assert v.step(_base("Hamg"), ME, NO_EVENTS, 2)["avail"] is None
+
+
+# ---- play_one: which network, the rule and the bias on which side ------------------------------------------------
+
+class _Bot:
+    made: list = []
+
+    def __init__(self, *_a, **_k):
+        self.view = NS(z=None, zmask=None, forbid=None, mix_target={}, levels={}, max_own=0, max_ent=0, free_hero=True)
+        self.enc, self.h, self.trees, self.issued = NS(), None, {}, 0
+        _Bot.made.append(self)
+
+    def begin(self, obs, races):
+        pass
+
+    def observe(self, obs, t, rows=None):
+        return {"n": 1, "n_own": 1, "avail": None}
+
+
+def _player(x: int) -> NS:
+    return NS(start_x=x, start_y=0, gold=500, lumber=150, gold_gathered=0, lumber_gathered=0, food_used=5, food_cap=10,
+              upkeep=0, result=NS(name="TIE"))
+
+
+def _obs(over: bool) -> NS:
+    return NS(players={0: _player(-3000), 1: _player(3000)}, units=[], unit_array=None, events=[], issued=[],
+              command_results=[], game_time=0.5 if over else 0.0, game_over=over, destructables=None)
+
+
+class _Game:
+    def __init__(self, kinds=("agent", "agent")):
+        self.setup = NS(slots=[NS(kind=k, difficulty="normal", handicap=100) for k in kinds])
+
+    def step(self, cmds):
+        return _obs(True)
+
+
+def _play(monkeypatch, opp: dict, races=("human", "orc"), side: int = 0, train: bool = False, extra: dict | None = None,
+          kinds=("agent", "agent")):
+    _Bot.made = []
+    monkeypatch.setattr(play, "BCAgent", _Bot)
+    asked: list = []
+    infer = NS(request=lambda items: asked.extend(items) or [None] * len(items))
+    cfg = {"map": "echofast2", "values": {}, "shaping_scale": 2000.0, "shaping": 0.5, "gamma": 0.99, "lam": 0.95,
+           "chunk": 64, "max_steps": 10, "step_seconds": 0.5, "tie_break": 0.1, "tie_value": -0.5, "float_penalty": 0.5,
+           "run_dir": ".", **(extra or {})}
+    out: list = []
+    ep = selfplay.play_one(_Game(kinds), _obs(False), cfg, VOCAB, list(races), side, opp, infer, NS(put=out.append), 0,
+                           train=train)
+    return ep, _Bot.made, asked
+
+
+def _vs(path: str) -> dict:
+    return {"name": f"eval-vs:{path}", "kind": "past", "path": path, "eval_tag": "vs " + "/".join(Path(path).parts[-3::2])}
+
+
+def test_a_router_plays_its_races_network_on_its_side_alone(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "runs" / "fullgame" / "specs" / "router-hero.json",
+                   {"router": ck, "hero_picks": {"orc": "Ofar", "human": "Hamg"}}))
+    for races, net in ((("human", "orc"), ck["orc"]), (("orc", "undead"), ck["undead"]), (("undead", "human"), ck["human"])):
+        ep, bots, asked = _play(monkeypatch, _vs(p), races)  # (head to head: the current policy at 0, the spec at 1)
+        assert [k for k, _ in asked] == ["current", net]
+        assert ep["spec"] == {"1": {"name": "router-hero", "net": policyspec.rel(net)}}
+        assert ep["eval_key"] == "vs fullgame/router-hero.json"
+        assert getattr(bots[0].view, "hero_pick", None) is None  # (the other side: no rule)
+        if races[1] in ("orc", "human"):
+            hero = {"orc": "Ofar", "human": "Hamg"}[races[1]]
+            assert np.array_equal(bots[1].view.hero_pick, policyspec.hero_mask(VOCAB, hero))
+            assert ep["hero_pick"] == {"1": hero}
+        else:
+            assert getattr(bots[1].view, "hero_pick", None) is None and "hero_pick" not in ep  # (no rule for undead)
+    # an evaluation policy's own games against the AI: its side is `side`
+    ep, bots, asked = _play(monkeypatch, {"name": "script:ai-insane (real)", "kind": "ai", "eval_key": p},
+                            ("orc", "human"), kinds=("agent", "ai"))
+    assert [k for k, _ in asked] == [ck["orc"]] and len(bots) == 1
+    assert ep["eval_key"] == p and ep["hero_pick"] == {"0": "Ofar"}
+
+
+def test_the_bias_on_the_specs_side_alone(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "specs" / "biased.json", {"base": ck["human"], "bias": {"tier": 2.0, "research": -1.0}}))
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("human", "human"))
+    sts = dict(asked)
+    assert "explore" not in sts["current"]  # (the current policy's side: no bias)
+    b = sts[ck["human"]]["explore"]  # (before the first hero: free_hero; the altar heroes' trains left at 0)
+    assert b[HKEE] == pytest.approx(2.0) and b[RHME] == pytest.approx(-1.0) and b[HFOO] == 0 and b[HAMG] == 0
+    pair = policyspec.bias_pair(VOCAB, {"tier": 2.0, "research": -1.0})
+    assert np.array_equal(b, pair[0]) and np.array_equal(X.step_bias(pair, False), pair[1])
+    assert "explore_bias" not in ep and "hero_pick" not in ep  # (an evaluation game: no --explore-bias row)
+
+
+def test_a_current_spec_plays_the_current_sides_of_evaluation_games(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    q = str(_write(tmp_path / "specs" / "cur.json", {"router": ck}))
+    ep, _, asked = _play(monkeypatch, {"name": "script:ai-insane (real)", "kind": "ai"}, ("undead", "orc"),
+                         extra={"current_spec": q}, kinds=("agent", "ai"))
+    assert [k for k, _ in asked] == [ck["undead"]] and ep["eval_key"] == "current"
+    assert ep["spec"] == {"0": {"name": "cur", "net": policyspec.rel(ck["undead"])}}
+
+
+def test_hero_picks_on_the_training_games_agent_sides(monkeypatch):
+    table = policyspec.hero_picks("best-2026-12-01")
+    # self-play: both sides the learner's, each its race's rule
+    ep, bots, asked = _play(monkeypatch, {"name": "self", "kind": "past", "path": "/c/p.pt"}, ("human", "orc"),
+                            train=True, extra={"hero_picks": table})
+    assert [k for k, _ in asked] == ["current", "/c/p.pt"]  # (the networks as before)
+    assert np.array_equal(bots[0].view.hero_pick, policyspec.hero_mask(VOCAB, "Hamg"))
+    assert np.array_equal(bots[1].view.hero_pick, policyspec.hero_mask(VOCAB, "Ofar"))
+    assert ep["hero_pick"] == {"0": "Hamg", "1": "Ofar"} and "spec" not in ep
+    # the built-in AI's side: no view, no rule
+    ep, bots, _ = _play(monkeypatch, {"name": "script:ai-insane", "kind": "ai"}, ("orc", "human"), train=True,
+                        extra={"hero_picks": table}, kinds=("agent", "ai"))
+    assert len(bots) == 1 and ep["hero_pick"] == {"0": "Ofar"}
+    # an evaluation game of the run: the flag is the training games'
+    ep, bots, _ = _play(monkeypatch, {"name": "script:ai-insane (real)", "kind": "ai"}, ("orc", "human"), train=False,
+                        extra={"hero_picks": table}, kinds=("agent", "ai"))
+    assert getattr(bots[0].view, "hero_pick", None) is None and "hero_pick" not in ep
+
+
+def test_nothing_changes_without_a_spec_or_the_flag(monkeypatch):
+    for train in (False, True):
+        ep, bots, asked = _play(monkeypatch, {"name": "past", "kind": "past", "path": "/c/p.pt"}, train=train)
+        assert [k for k, _ in asked] == ["current", "/c/p.pt"]
+        assert all(getattr(b.view, "hero_pick", None) is None for b in bots)
+        assert all("explore" not in st for _, st in asked)
+        assert "spec" not in ep and "hero_pick" not in ep
+
+
+def test_play_one_resolves_specs_before_the_targets_and_the_bias_after_the_draw():
+    body = SRC[SRC.index("def play_one("):SRC.index("def film_game(")]
+    at = body.index("specs = policyspec.side_specs(cfg, keys, train)")
+    assert body.index("keys[s] = policy_key(cfg, opp, s, side)") < at < body.index("zs: dict[int, dict] = {}")
+    assert body.index("explore[side] = (") < body.index("explore.update(") < body.index("explore_heroes = ")
+    assert 'table = specs[s]["hero_picks"] if s in specs else cfg.get("hero_picks") if train else None' in body
+    assert "hero_weights=policyspec.teacher_weights(" in body
+
+
+# ---- the evaluation worker, burst_prep, the ratings, ops ----------------------------------------------------------
+
+def test_the_worker_checks_specs_and_decodes_a_bias(tmp_path, capsys):
+    ck = _ckpts(tmp_path)
+    vocab = _write(tmp_path / "vocab.json", VOCAB)
+    plain = str(_write(tmp_path / "specs" / "plain-hero.json", {"base": ck["human"], "hero_picks": {"human": "Hamg"}}))
+    biased = str(_write(tmp_path / "specs" / "tier.json", {"base": ck["human"], "bias": {"tier": 1.0}}))
+    cfg = {"vocab": str(vocab), "eval_checkpoints": [ck["orc"], plain], "current_spec": ""}
+    assert evalworker.spec_check(cfg, {}) is False
+    assert evalworker.spec_check({**cfg, "eval_checkpoints": [], "current_spec": biased}, {}) is True
+    assert evalworker.spec_check({"vocab": str(vocab), "eval_checkpoints": [ck["orc"]]}, {}) is False
+    bad = str(_write(tmp_path / "specs" / "ne.json", {"base": ck["human"], "hero_picks": {"nightelf": "Emoo"}}))
+    with pytest.raises(SystemExit, match="Emoo"):
+        evalworker.spec_check({**cfg, "eval_checkpoints": [bad]}, {})
+    src = (ROOT / "warcraftsim" / "fullgame" / "evalworker.py").read_text()
+    assert '**({"explore": True} if cfg.get("spec_bias") else {})' in src  # (the calls as before without a biased spec)
+    assert 'cfg["spec_bias"] = spec_check(cfg, keys)' in src
+
+
+def test_run_config_carries_a_current_spec(tmp_path):
+    run = tmp_path / "burst-x"
+    run.mkdir()
+    c = {"map": "echo100", "eval_ai": "insane", "races": "all", "eval_checkpoints": "[PosixPath('runs/fullgame/specs/a.json')]"}
+    (run / "run.json").write_text(json.dumps({"config": c}))
+    cfg, keys = evalworker.run_config(run, "h", 4, "0+0")
+    assert cfg["current_spec"] == "" and keys == {str(ROOT / "runs/fullgame/specs/a.json"): "runs/fullgame/specs/a.json"}
+    (run / "run.json").write_text(json.dumps({"config": {**c, "current_spec": "runs/fullgame/specs/cur.json"}}))
+    cfg, _ = evalworker.run_config(run, "h", 4, "0+0")
+    assert cfg["current_spec"] == str(ROOT / "runs/fullgame/specs/cur.json")
+
+
+def test_burst_prep_with_specs(tmp_path, monkeypatch):
+    bp = _script("burst_prep")
+    ck = _ckpts(tmp_path)
+    runs = tmp_path / "runs"
+    src = runs / "fgself-1"
+    src.mkdir(parents=True)
+    (src / "vocab.json").write_text(json.dumps(VOCAB))
+    (src / "run.json").write_text(json.dumps({"config": {"map": "echo100", "current_spec": "stale.json"}}))
+    monkeypatch.chdir(tmp_path)
+    hero = _write(tmp_path / "runs" / "fullgame" / "specs" / "hero.json", {"base": ck["human"], "hero_picks": {"human": "Hamg"}})
+    router = _write(tmp_path / "runs" / "fullgame" / "specs" / "router.json", {"router": ck})
+    assert bp.main(["burst-a", "fgself-1", ck["orc"], "runs/fullgame/specs/hero.json", "runs/fullgame/specs/router.json",
+                    "--runs", str(runs)]) == 0
+    c = json.loads((runs / "burst-a" / "run.json").read_text())["config"]
+    assert "current_spec" not in c and "hero.json" in c["eval_checkpoints"] and "router.json" in c["eval_checkpoints"]
+    assert json.loads((runs / "burst-a" / "burst.json").read_text())["evals"][1] == "runs/fullgame/specs/router.json"
+    # a spec as the current policy: its first network starts the worker, run.json names the spec
+    assert bp.main(["burst-b", "fgself-1", "runs/fullgame/specs/router.json", ck["orc"], "--runs", str(runs)]) == 0
+    c = json.loads((runs / "burst-b" / "run.json").read_text())["config"]
+    assert c["current_spec"] == "runs/fullgame/specs/router.json"
+    assert [p.name for p in (runs / "burst-b" / "checkpoints").iterdir()] == ["0000000000000001.pt"]
+    assert json.loads((runs / "burst-b" / "burst.json").read_text())["current"] == "runs/fullgame/specs/router.json"
+    # a spec that does not fit stops it before anything is made
+    _write(tmp_path / "runs" / "fullgame" / "specs" / "ne.json", {"base": ck["human"], "hero_picks": {"nightelf": "Emoo"}})
+    assert bp.main(["burst-c", "fgself-1", ck["orc"], "runs/fullgame/specs/ne.json", "--runs", str(runs)]) == 1
+    assert not (runs / "burst-c").exists()
+    assert hero.exists() and router.exists()
+
+
+def test_ratings_name_a_spec_as_its_own_player():
+    assert ratings.checkpoint_name("runs/fullgame/specs/269-hero.json") == "spec avg 269-hero"
+    assert ratings.checkpoint_name("/home/x/warcraftsim/runs/fullgame/specs/router.json") == "spec avg router"
+    assert ratings.checkpoint_name("vs fullgame/269-hero.json") == "spec avg 269-hero"
+    assert ratings.checkpoint_name("runs/fgself-269/averaged/ema-0000000026967686.pt") == "fgself-269 avg ema-0000000026967686"
+    assert ratings.kind_of("spec avg router") == "average"
+    assert ratings.policy_of("spec avg 269-hero") == {"run": "spec", "id": "269-hero", "kind": "average", "variant": ""}
+    ai = {"eval": True, "eval_key": "runs/fullgame/specs/269-hero.json", "opponent": "script:ai-insane (real)", "time": 9}
+    assert ratings.players_of(ai, "burst-x", 0.0) == ("spec avg 269-hero", ratings.ANCHOR)
+    rung = {**ai, "eval_key": "runs/fullgame/specs/269-hero.json @-25%", "opponent": "script:ai-insane (real, agent -25%)"}
+    assert ratings.players_of(rung, "burst-x", 0.0) == ("spec avg 269-hero", "insane AI vs -25%")
+    vs = {"eval": True, "eval_key": "vs fullgame/269-hero.json", "opponent": "eval-vs:x", "time": 9}
+    cur = ratings.checkpoint_name("runs/fgself-269/averaged/ema-0000000026967686.pt")
+    assert ratings.players_of(vs, "burst-x", 0.0, current=cur) == (cur, "spec avg 269-hero")
+    spec_cur = ratings.checkpoint_name("runs/fullgame/specs/router.json")
+    plain = {"eval": True, "eval_key": "current", "opponent": "script:ai-insane (real)", "time": 9}
+    assert ratings.players_of(plain, "burst-x", 0.0, current=spec_cur) == ("spec avg router", ratings.ANCHOR)
+    r = ratings.Ratings(Path("/nonexistent-runs"), cache="/nonexistent")
+    assert r._neutral("spec") == 2  # (never a "+shops" player)
+
+
+def test_ops_maps_a_specs_rows_and_rates_by_race():
+    ops = _script("ops")
+    cur = "runs/fgself-269/averaged/ema-0000000026967686.pt"
+    evals = ["runs/fullgame/specs/269-hero.json", "runs/fullgame/specs/router.json", "docs/specs/elsewhere.json"]
+    f = lambda k: ops.burst_policy(k, cur, evals)  # noqa: E731
+    assert f("runs/fullgame/specs/269-hero.json") == (evals[0], "ai")
+    assert f("/home/x/warcraftsim/runs/fullgame/specs/router.json @-50%") == (evals[1], "ai")
+    assert f("vs fullgame/269-hero.json") == (evals[0], "h2h") and f("vs fullgame/router.json") == (evals[1], "h2h")
+    assert f("vs docs/elsewhere.json") == (evals[2], "h2h")  # (a spec outside runs/: by its file's name)
+    assert ops.short_name(evals[0]) == "spec avg 269-hero"
+
+    def row(key, race, out, opp="script:ai-insane (real)", orace="orc", **kw):
+        return {"eval": True, "eval_key": key, "race": race, "opponent_race": orace, "outcome": out, "opponent": opp, **kw}
+    rs = ([row("current", "orc", 1.0)] * 30 + [row("current", "orc", -1.0)] * 10
+          + [row(evals[0], "orc", 1.0)] * 36 + [row(evals[0], "orc", -1.0)] * 4
+          + [row("vs fullgame/269-hero.json", "human", -1.0, "eval-vs:x", "orc")] * 25
+          + [row("vs fullgame/269-hero.json", "human", 1.0, "eval-vs:x", "orc")] * 15
+          + [row("current @-25%", "human", 1.0, "script:ai-insane (real, agent -25%)", handicap=25)] * 5
+          + [row("mystery", "human", 1.0)] * 9)
+    pairs = ops.race_pairs(rs, cur, evals)
+    assert pairs[(f"{cur}|orc", "insane AI")] == [30, 10, 0]
+    assert pairs[(evals[0] + "|orc", "insane AI")] == [36, 4, 0]
+    assert pairs[(cur + "|human", evals[0] + "|orc")] == [15, 25, 0]
+    assert pairs[(cur + "|human", "insane AI vs -25%")] == [5, 0, 0] and len(pairs) == 4
+    rr = ops.race_ratings(rs, cur, evals)
+    assert set(rr) == {cur, evals[0]} and set(rr[cur]) == {"orc", "human"} and set(rr[evals[0]]) == {"orc"}
+    assert rr[evals[0]]["orc"][0] > rr[cur]["orc"][0] > 1500  # (36 of 40 against 30 of 40 vs insane)
+    tr = lambda *h: {"trained": {"opeo": 5, **{c: 1 for c in h}}}  # noqa: E731
+    hr = [{"side": 0, "hero_pick": {"0": "Ofar"}, "prod": tr("Ofar", "Otch"), "opp_prod": tr("Obla")},
+          {"side": 1, "hero_pick": {"0": "Ofar"}, "prod": tr("Obla"), "opp_prod": tr("Ofar")},
+          {"side": 0, "hero_pick": {"1": "Udea"}, "prod": tr("Ofar"), "opp_prod": tr()},
+          {"side": 0, "hero_pick": {"0": "Ofar"}, "prod": tr("Obla")}, {"side": 0, "prod": tr("Obla")}]
+    assert ops.hero_rule_line(hr) == "hero rule: 4 sides, 3 made a hero, the table's first in 2"
+    assert ops.hero_rule_line(rs) is None
+    lines = ops.race_lines(rs, cur, evals, 24)
+    assert lines[0].startswith("ratings by own race") and lines[2].startswith("*") and "spec avg 269-hero" in lines[3]
+    assert ops.race_lines([], cur, evals, 24) == []
+
+
+def test_the_training_flag_is_carried():
+    assert '"--hero-picks"' in SRC
+    assert '**({"hero_picks": policyspec.hero_picks(args.hero_picks)} if args.hero_picks else {})' in SRC
+    assert "policyspec.pick_problems(policyspec.hero_picks(args.hero_picks), vocab)" in SRC
+    # the remote actors get the learner's actor settings as they are (remoteactor.actor_settings keeps every key)
+    from warcraftsim.fullgame import remoteactor
+    hello = {"cfg": {"hero_picks": policyspec.hero_picks("best-2026-12-01"), "seed": 0}, "files": {}}
+    got = remoteactor.actor_settings(hello, NS(games_per_actor=1, actors=1, name="box", host="h", port=1, wait=1.0),
+                                     Path("/tmp/x"), b"k", 0)
+    assert got["hero_picks"] == policyspec.hero_picks("best-2026-12-01")

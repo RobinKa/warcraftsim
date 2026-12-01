@@ -158,6 +158,9 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            "scenarios": [], "scenario_share": 0.0,  # (training games only)
            "eval_ai": [d for d in c.get("eval_ai", "normal,insane").split(",") if d],
            "eval_checkpoints": list(local), "eval_z": _flag(c.get("eval_z", 0)),
+           # (a burst whose current policy is a policy spec, scripts/burst_prep.py: its sides of the current policy play
+           # the spec, policyspec.py; "": the run's checkpoint as it is)
+           "current_spec": str(local_path(c["current_spec"], main_root)) if c.get("current_spec") else "",
            "z_pool": c.get("eval_z_pool") or c.get("z_pool") or "", "z_src": c.get("z_src") or "", "z_enforce": _flag(c.get("z_enforce", 0)),
            # (a number: 2 is the builder as a teacher only, never carrying out; as a flag it was True, == 1, and the
            # worker's current+z games had the builder carry out the target until 2026-10-19)
@@ -220,6 +223,32 @@ class Rows:
         self.q.put(e)
 
 
+def spec_check(cfg: dict, keys: dict) -> bool:
+    """The policy specs among the burst's policies (policyspec.py: an evaluation policy, the current one) loaded, their
+    checkpoints and heroes checked here (SystemExit: the problems) -> whether one has a bias (the inference must then
+    decode the rows' bias)."""
+    from . import policyspec
+    specs = [p for p in [*cfg["eval_checkpoints"], cfg.get("current_spec"), cfg.get("probe_vs")] if policyspec.is_spec(p)]
+    if not specs:
+        return False
+    vocab = json.loads(Path(cfg["vocab"]).read_text())
+    bias, bad = False, []
+    for p in specs:
+        try:
+            sp = policyspec.get(p)
+        except ValueError as e:
+            raise SystemExit(f"policy spec {keys.get(p, p)}: {e}")
+        bad += policyspec.problems(sp, vocab)
+        bias = bias or bool(sp.get("bias"))
+        print(f"policy spec {sp['name']}: " + (f"base {policyspec.rel(sp['base'])}" if sp["base"] else
+              "router " + ", ".join(f"{r} {policyspec.rel(n)}" for r, n in sp["router"].items()))
+              + (f"; hero picks {sp['hero_picks']}" if sp["hero_picks"] else "")
+              + (f"; bias {sp['bias']}" if sp["bias"] else ""), flush=True)
+    if bad:
+        raise SystemExit("policy specs: " + "; ".join(bad))
+    return bias
+
+
 def worker_main(wid: int, cfg: dict, games: int, keys: dict, host: str, q, stop) -> None:
     """A process of the worker: `games` evaluation games (game_loop's threads) and their inference."""
     import torch
@@ -261,7 +290,10 @@ def worker_main(wid: int, cfg: dict, games: int, keys: dict, host: str, q, stop)
         # the calls padded to a few batch sizes and entity counts (each shape a CUDA graph, captured at its first call)
         buckets = tuple(sorted({b for b in (2, 4, 8) if b < games} | {games}))
         infer = Inference(nets, device, games, compile_=cuda, buckets=buckets, entities=tuple(cfg["infer_entities"]),
-                          guide=cfg.get("eval_guide", 0.0) > 0, **precision_flags(cfg.get("infer_precision")))
+                          guide=cfg.get("eval_guide", 0.0) > 0, **precision_flags(cfg.get("infer_precision")),
+                          # (a policy spec's fixed bias, policyspec.py: its rows' avail numbers decoded; rows without
+                          # one add zeros. Only with such a spec: the calls as before otherwise)
+                          **({"explore": True} if cfg.get("spec_bias") else {}))
         rows = Rows(q, host, keys, infer)
         threads = [threading.Thread(target=game_loop, args=(wid, k, cfg, infer, rows, stop, None), daemon=True)
                    for k in range(games)]
@@ -338,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in keys:
         if not Path(path).exists():
             raise SystemExit(f"evaluation checkpoint {path} missing ({keys[path]} in the run)")
+    cfg["spec_bias"] = spec_check(cfg, keys)  # (the policy specs among the burst's policies: before any game)
     plans = [c for c in cfg["probe_cells"] if not c.get("drill")]  # (a probe's plan cells; its drill cells need states)
     if cfg["probe_cells"]:  # (a probe burst: its opponent and the targets' item slots here, before any game)
         if cfg["probe_vs"] and not Path(cfg["probe_vs"]).exists():

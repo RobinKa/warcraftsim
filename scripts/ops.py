@@ -15,8 +15,10 @@ the box's refusals of wrong code in the run's log, train.jsonl's last rows (step
 training games against the real AI without a target by quarter hour since the run's last launch (a win 1, a tie
 half), the development in training games past 10 minutes, and scripts/head_to_head.py's lines for each --vs.
 burst: the evaluation worker, each policy's untaxed insane score as a race-balanced mean +- 1.96 SE (each race
-weighed alike), the handicap rungs, the current policy's head-to-head with each, long games against insane, the
-dashboard's ratings. budget: what the end of a run's step budget takes, in order (--dry-run prints the commands).
+weighed alike), the handicap rungs, the current policy's head-to-head with each, each policy's rating by the race it
+played (a Bradley-Terry fit of the burst's games alone, policy|race, as scripts/levers/race_ratings.py's), long games
+against insane, the dashboard's ratings. A policy may be a policy spec (.json, fullgame/policyspec.py).
+budget: what the end of a run's step budget takes, in order (--dry-run prints the commands).
 fork-check: after a fork or a resume, its log's notes, its launch's code and the command that points the box at it.
 probe: a probe burst (burst_prep.py --probe-plans, fullgame/probe.py): each cell's score with its plan and without (its
 control), +- 1.96 SE, the difference in SEs, the matchup's controls pooled, and the sides' siege units, tiers and towers.
@@ -237,7 +239,8 @@ def burst_policy(key: str, current: str, evals: list[str]) -> tuple[str, str] | 
         return current, "ai"
     if k.startswith("vs "):
         tag = k[3:]
-        return next(((e, "h2h") for e in evals if vs_tag(e) == tag), None)
+        return next(((e, "h2h") for e in evals if vs_tag(e) == tag), None) or next(  # (a policy spec outside runs/: its
+            ((e, "h2h") for e in evals if e.endswith(".json") and Path(e).name == Path(tag).name), None)  # file's name)
     rel = runs_rel(k)
     return next(((e, "ai") for e in evals if runs_rel(e) == rel), None)
 
@@ -495,6 +498,83 @@ def burst_table(rs: list[dict], current: str, evals: list[str]) -> tuple[dict, l
     return t, sorted(unmapped)
 
 
+RACE_ORDER = ("human", "nightelf", "orc", "undead")  # (the burst table's columns: hu ni or un)
+
+
+def race_pairs(rs: list[dict], current: str, evals: list[str]) -> dict:
+    """The burst's rated games with each policy split by the race it played (scripts/levers/race_ratings.py's players,
+    this burst's games alone): {(a, b): [a's wins, b's wins, ties]}, a and b "<policy path>|<race>" or the insane AI's
+    rung as the pooled ratings name it ("insane AI", "insane AI vs -25%"; the AI not split by race)."""
+    from warcraftsim.dashboard.ratings import ANCHOR
+    pairs: dict = defaultdict(lambda: [0, 0, 0])
+    for r in rs:
+        if r.get("outcome") is None or not r.get("race"):
+            continue
+        got = burst_policy(r.get("eval_key") or "current", current, evals)
+        if got is None:
+            continue
+        path, kind = got
+        if kind == "h2h":  # (the current policy's row against an eval)
+            if not r.get("opponent_race"):
+                continue
+            a, b = f"{current}|{r['race']}", f"{path}|{r['opponent_race']}"
+        else:
+            opp = str(r.get("opponent") or "")
+            if "ai-insane" not in opp or "(real" not in opp:
+                continue
+            a, b = f"{path}|{r['race']}", ANCHOR + (f" vs -{r['handicap']}%" if r.get("handicap") else "")
+        o = r["outcome"]  # (every row the policy's own, a head-to-head one the current policy's: one order per pair)
+        pairs[(a, b)][0 if o > 0 else 1 if o < 0 else 2] += 1
+    return dict(pairs)
+
+
+def race_ratings(rs: list[dict], current: str, evals: list[str]) -> dict:
+    """race_pairs' Bradley-Terry fit (dashboard.ratings' fit, the insane AI at 1500) -> {policy path: {race: (rating, se,
+    games)}} of the burst's policies."""
+    from warcraftsim.dashboard.ratings import Ratings
+    pairs = race_pairs(rs, current, evals)
+    if not pairs:
+        return {}
+    fit = Ratings(Path("/nonexistent-runs"), cache="/nonexistent")._fit(list(pairs.items()))  # (an empty state: the fit)
+    out: dict = {}
+    for p in fit:
+        pol, _, race = p["name"].rpartition("|")
+        if pol and race:
+            out.setdefault(pol, {})[race] = (p["rating"], p["se"], p["games"])
+    return out
+
+
+def race_lines(rs: list[dict], current: str, evals: list[str], nw: int) -> list[str]:
+    """ops.py burst's per-race ratings: each policy's rating as each race, +- 1 SE (games)."""
+    rr = race_ratings(rs, current, evals)
+    if not rr:
+        return []
+    out = ["ratings by own race (this burst's games: policy|race Bradley-Terry, insane AI 1500, +- 1 SE (games))",
+           f"{'policy':{nw}} " + "".join(f"{x:17}" for x in ("hu", "ni", "or", "un"))]
+    for p in [current, *evals]:
+        cells = rr.get(p) or {}
+        star = "*" if p == current else " "
+        out.append(f"{star}{short_name(p):{nw - 1}} " + "".join(
+            (f"{cells[x][0]:.0f}±{cells[x][1]:.0f} ({cells[x][2]:.0f})" if x in cells else "-").ljust(17)
+            for x in RACE_ORDER))
+    return out
+
+
+def hero_rule_line(rs: list[dict]) -> str | None:
+    """The hero rule's sides in a burst's rows (their "hero_pick", fullgame/policyspec.py): how many made a hero, and in
+    how many the first one made was the table's (the side's own production: the row's prod for its side, opp_prod for
+    the other; heroes in the order first made). None: no such side."""
+    n = made = ok = 0
+    for r in rs:
+        for s, c in (r.get("hero_pick") or {}).items():
+            p = (r.get("prod") if int(s) == int(r.get("side", 0)) else r.get("opp_prod")) or {}
+            heroes = [k for k in (p.get("trained") or {}) if k[:1].isupper()]
+            n += 1
+            made += bool(heroes)
+            ok += bool(heroes) and heroes[0] == c
+    return f"hero rule: {n} sides, {made} made a hero, the table's first in {ok}" if n else None
+
+
 def cmd_burst(a) -> int:
     root, name = a.root, a.burst
     bd = root / "runs" / name
@@ -537,6 +617,10 @@ def cmd_burst(a) -> int:
                 rat = f"{q['rating']:.0f}±{q['se']:.0f} ({q['games']})"
             star = "*" if p == current else " "
             print(f"{star}{short_name(p):{nw - 1}} {m:.3f}±{ci:.3f}  {race}{rung} {h2h:17} {rat}")
+        for x in race_lines(rs, current, evals, nw):
+            print(x)
+        if (x := hero_rule_line(rs)) is not None:
+            print(x)
         print("long games (>15 min) vs untaxed insane: n tier research workers won")
         for p, v in t.items():
             d = development([r for r in v["ai"] if r.get("game_time", 0) > 900])

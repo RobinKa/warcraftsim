@@ -1928,6 +1928,9 @@ class View:
         self.tax = None  # (--value-tax: the game's taxes, the opponent's and its own; None: zeros. selfplay.play_one)
         self.zmask: np.ndarray | None = None  # --z-enforce: the orders the target allows (strategy.allowed)
         self.zmask_until = 0  # ... until this step (the strategies' horizon)
+        # the hero rule (policyspec.py: a policy spec's hero_picks, selfplay --hero-picks): the order classes allowed while
+        # the player has no hero yet (False at every hero class but the table's first hero, policyspec.hero_mask); None: no rule
+        self.hero_pick: np.ndarray | None = None
         self.forbid: tuple | None = None  # --z-forbid-mask: (the forbidden unit's train order class, its type code,
         # until this step, how many may live)
         # --z-build: the gold and lumber saved for the target's next item (its order class, its cost) that
@@ -2941,6 +2944,11 @@ class View:
                 ((rows[:, C_OWNER] == player) & (rows[:, C_TYPE] == fb[1]) & (rows[:, C_FLAGS] & DEAD == 0)).sum())
                 >= fb[3]):
             avail[fb[0]] = False
+        if self.hero_pick is not None and (free if enc.costs is not None else not (
+                self.has_hero(rows, hero_types=hero_types) if fast else self.has_hero(rows, own_hero))):
+            # (the hero rule, policyspec.py: before the player's first hero, trained, hired or on its way, only the
+            # table's; this player's view alone)
+            avail = self.hero_pick.copy() if avail is None else avail & self.hero_pick
         if self.zmask is not None and t < self.zmask_until:  # (--z-enforce: only the target's items)
             avail = self.zmask.copy() if avail is None else avail & self.zmask
         if self.active_f < F_BASE and (not fast or self.active_f > A_LAST):  # (view_step's: zeroed there, unless the

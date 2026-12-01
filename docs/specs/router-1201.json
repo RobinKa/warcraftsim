@@ -1,0 +1,5 @@
+{"router": {"human": "runs/fgself-269/averaged/ema-0000000026967686.pt",
+            "orc": "runs/fgself-252/averaged/swa-17-27.pt",
+            "undead": "runs/fgself-288/averaged/ema-0000000026971149.pt",
+            "nightelf": "runs/fgself-261/averaged/swa-17-27.pt"},
+ "note": "the race router: each race's best policy (human 269's EMA, orc 252's 17-27M average, undead 288's EMA, night elf 261's 17-27M average; 10 and 5 layers). docs/proposals/rating-levers-2026-12-01.md, Deeper breakdowns 1"}
