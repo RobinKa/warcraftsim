@@ -4,6 +4,56 @@
 
 **Judging (since 2026-11-13).** An experiment forks from the base's latest checkpoint and trains ~26M steps; the base goes on from the same checkpoint for the same budget as its control. Then an evaluation burst (~1,000 games in ~45 minutes, every policy in one window): both runs' end checkpoints and weight averages against insane, read by race with the races weighed alike, and head to head. A weight average becomes the base only if no race broke in it. A training read (`scripts/train_read.py`) may stop a run that is clearly worse early, but never keeps one: its windows drift.
 
+## Queue (2026-12-01 evening; the user: "queue some experiments, including hyperparams")
+
+**Where this comes from.**
+
+* **The rating-levers analysis** ([rating-levers-2026-12-01.md](rating-levers-2026-12-01.md)). It found two levers that
+  need no training: the first-hero pick (+37 expected) and race experts (+39 held out). It also found where the rating
+  is lost: long games, out-developed.
+* **The hyperparameters never tested:** GAE λ (0.95 since the start), the value's weight, the act-EMA's half-life,
+  γ 0.9999.
+
+**The base** is 269's EMA (1,923 ±8) until something beats it.
+
+**Probes** run on 269's EMA with no training. Each policy variant gets its own eval key, so it plays head to head
+against the plain policy. A process-wide mask would not show head to head, since both sides would get it.
+
+**Forks** train 27M steps from the base, then go through a burst against 269's EMA, judged by:
+
+* the pooled rating;
+* the rating by race (race interference: a race-specific SD of ~50-60 hides inside the pooled number);
+* the score in long games (15 minutes and more).
+
+| # | kind | change | build | expected | status |
+|---|---|---|---|---|---|
+| 0 | fork | `fgself-290`: belief head (`--belief 0.1`, asinh labels) | done | ? (larger networks level; a dense loss for the trunk) | training, burst ~23:00 |
+| P1 | probe | **first-hero rule**: the altar allows only the matchup's best first hero (orc Far Seer, human Archmage, night elf by matchup: Priestess of the Moon or Demon Hunter, undead by matchup) | a policy variant with a hero rule, in bursts and in training (`--hero-picks`) | +37 (orc +52, night elf +48, human +28, undead +20) | building |
+| P2 | probe | **race router**: one burst policy that loads, by race, human 269's EMA, orc 252's 17-27M average, undead 288's EMA, night elf 261's 17-27M average | a composite policy spec in bursts and ratings | +39 held out (undead +78, night elf +45, orc +30, human +4) | building |
+| P3 | probe | P1 + P2 together | as P1 and P2 | +50-60 (they overlap on orc) | after P1 and P2 |
+| P4 | probe | research and tech nudge at play time: a fixed +1 logit on research and tech buildings | the explore bias's encoding as a fixed vector for a policy variant | +15-30 (288's randomized draws: research +13 ±9, tech +16 ±9 per logit) | queued |
+| T1 | fork | the hero rule in training (if P1 holds): the play after the pick adapts to it | P1's flag | P1's gain kept or grown | after P1 |
+| T2 | fork, hyperparameter | **GAE `--lam 0.98`** (0.95: ~10 game seconds of real credit, then the value's guess; 0.98: ~25 s) | none | aims at long games; ±? | queued: first hyperparameter fork |
+| T3 | fork, hyperparameter | **`--gamma 0.9999`** (a win at minute 30 worth 0.74 at minute 5, not 0.41) | none | aims at long games | after T2 (or with it, if T2 gains) |
+| T4 | fork, hyperparameter | **`--vf-coef 1.0`** (0.5; the value loss is ~0.0005, so its pull on the trunk is small, and with λ 0.95 the credit after ~10 s is the value's) | none | a better value for the long game | queued |
+| T5 | fork, hyperparameter | **`--act-ema` half-life 1.75M** (3.5M: the games play weights ~5M steps old) and 7M | none | the policy lag against the smoothing | queued |
+| T6 | fork | race-expert distillation (if P2 holds): a KL to each race's expert on that race's steps (`--ref-by-race`) | a per-race anchor | P2's gain in one network | after P2 |
+| T7 | fork | hero development: steer the hero's creeping and item buys (a probe first, like the drills: is the gain causal?) | a creep and shop nudge for a policy variant | +40-80 if levels rise by 1 (confounded) | after P1-P4 |
+| T8 | fork, hyperparameter | the entropy bonus `--ent-coef 1e-4` (0 since the early runs) | none | small; per-unit action space: watch the entropy share | low priority |
+| T9 | fork, hyperparameter | `--lr 4.5e-5` with the act-EMA (2e-5 and 6e-5 were worse before the EMA; the games now play the average) | none | ? | low priority |
+| T10 | fork, hyperparameter | population-based training of shaping and ref-kl (robotics idea 6; both narrow peaks) | two mains on the GPU | ? | later |
+
+**Order on the GPU (one job at a time).**
+
+1. burst-290.
+2. The P1+P2 probe burst. It runs ~2 h for ~600 games a variant, enough to resolve ±20.
+3. T2 (λ 0.98) overnight.
+4. Then T1/T6 if the probes hold, else T3-T5.
+5. P4 fits in any gap.
+
+**Tooling for the judging:** per-race ratings in `ops.py burst` (from `scripts/levers/race_ratings.py`), so every
+verdict shows the race trade-offs.
+
 ## The plan toward superhuman play (2026-11-20)
 
 The user (2026-11-20): insane is beaten (0.951); next "more self play and climb the rating", toward superhuman play. Games against people are not part of training or judging: they do not scale. People's replays (2,591 games, already on disk) stay usable as data.
