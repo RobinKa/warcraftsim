@@ -597,3 +597,102 @@ def test_the_flags_reach_the_games():
     assert '"dry", "drill")' in body  # (no capture from a drill's edited state)
     assert selfplay.rules_line(MAP, "drill", {"minute": 12.4, "drill": {"stage": "S0", "siege": 5}}).endswith(
         "fortress drill S0 (minute 12, 5 siege units placed)")
+
+
+# ---------------------------------------------------------------------------------------------- play_one's drills
+
+class _Bot:
+    made: list = []
+
+    def __init__(self, *_a, **_k):
+        self.view = SimpleNamespace(z=None, zmask=None, forbid=None, mix_target={}, levels={}, max_own=0, max_ent=0,
+                                    assign={})
+        self.view.place_levels = lambda own, enemy=None: self.view.levels.update(own)
+        self.enc = SimpleNamespace()
+        self.h, self.trees, self.issued = None, {}, 0
+        _Bot.made.append(self)
+
+    def begin(self, obs, races):
+        pass
+
+    def observe(self, obs, t, rows=None):  # (no side acts: the setup's steps, then the game ends)
+        return None
+
+
+def _player(xy) -> SimpleNamespace:
+    return SimpleNamespace(start_x=xy[0], start_y=xy[1], gold=500, lumber=150, gold_gathered=0, lumber_gathered=0,
+                           food_used=5, food_cap=10, upkeep=0, result=SimpleNamespace(name="TIE"))
+
+
+class _PlayGame:
+    """Ends at step 4 (past the setup's steps 0-2); keeps each step's commands."""
+
+    def __init__(self):
+        self.setup = SimpleNamespace(slots=[SimpleNamespace(kind="agent", difficulty="normal", handicap=100)
+                                            for _ in range(2)])
+        self.steps: list = []
+
+    def obs(self, t):
+        return SimpleNamespace(players={0: _player(L), 1: _player(R)}, units=[], unit_array=None, events=[], issued=[],
+                               command_results=[], game_time=0.5 * t, game_over=t >= 4, destructables=None)
+
+    def step(self, cmds):
+        self.steps.append(list(cmds))
+        return self.obs(len(self.steps))
+
+
+def _play_cfg(tmp_path) -> dict:
+    return {"map": MAP, "values": {}, "shaping_scale": 2000.0, "shaping": 0.5, "gamma": 0.99, "lam": 0.95, "chunk": 64,
+            "max_steps": 10, "step_seconds": 0.5, "tie_break": 0.1, "tie_value": -0.5, "float_penalty": 0.5,
+            "scenarios": ["late"], "scenario_share": 1.0, "late_states": [], "win_balance": 0.5, "pfsp_data": 1e-9,
+            "late_capture": 1.0, "run_dir": str(tmp_path), "drill_states": str(tmp_path / "fortress-states.jsonl")}
+
+
+def _play_drill(monkeypatch, tmp_path, opp: dict, train: bool, races=("human", "undead")):
+    from warcraftsim.fullgame import play
+    _Bot.made = []
+    monkeypatch.setattr(play, "BCAgent", _Bot)
+    if not (tmp_path / "fortress-states.jsonl").exists():
+        _states_file(tmp_path, state())
+    g = _PlayGame()
+    ep = selfplay.play_one(g, g.obs(0), _play_cfg(tmp_path), {"orders": []}, list(races), 0, opp, None,
+                           SimpleNamespace(put=lambda x: None), 0, train=train)
+    return ep, g
+
+
+def test_play_one_starts_a_training_drill(game_data, monkeypatch, tmp_path):
+    """A training drill (opp["drill"]): the game starts from the fortress state at the race's stage (its siege placed at
+    step 0, no side acting before step 2), untaxed though the run has a win balance, no target in the views, no
+    capture of its state; the row says the drill and its counts."""
+    opp = {"kind": "past", "name": "past:1", "path": "/x/1.pt", "drill": {"race": "human", "stage": "S0", "siege": True}}
+    ep, g = _play_drill(monkeypatch, tmp_path, opp, True)
+    assert ep["scenario"] == "drill" and ep["drill_stage"] == "S0" and 4 <= ep["drill_siege"] <= 6
+    assert ep["drill_state"] == "fgself-286/1000@12.0" and ep["late_minute"] == 12.0 and "late_captured" not in ep
+    assert "tb_x" not in ep and "balance_tax" not in ep and "z" not in ep
+    first = g.steps[0]
+    assert sum(isinstance(c, Place) and c.unit_type == "hmtm" and c.player == 0 for c in first) == ep["drill_siege"]
+    assert all(c.hp_permille == 500 for c in first if isinstance(c, Place) and c.unit_type == "uzg2")
+    assert all(b.view.z is None and b.view.mix_target == {} for b in _Bot.made)
+    # no state fits the game (no orc state at all): a game from minute 0, no drill in its row
+    opp = dict(opp, drill={"race": "orc", "stage": "S0", "siege": True})
+    ep, g = _play_drill(monkeypatch, tmp_path, opp, True, races=("orc", "undead"))
+    assert ep.get("scenario") != "drill" and "drill_stage" not in ep
+
+
+def test_play_one_plays_a_drill_probe_game(game_data, monkeypatch, tmp_path):
+    """A probe's drill game (evaluation): the cell's stage from the state, the siege in one game and none in its control,
+    the rows' probe fields beside the drill's counts (probe.summary's halves)."""
+    launch = {"cell": probe.parse_drills("human:S1")[0], "races": ["human", "undead"], "flip": 0, "ai": {"kind": "agents"}}
+    rows = []
+    for n in (0, 1):
+        opp = {**probe.opponent({}), **probe.game(launch, n, {})}
+        ep, g = _play_drill(monkeypatch, tmp_path, opp, False)
+        rows.append(ep)
+        assert ep["eval"] and ep["eval_key"] == "probe human:S1" and ep["probe_drill"] == "S1"
+        assert ep["drill_stage"] == "S1" and ep["probe_siege"] == int(n == 0)
+        assert (ep["drill_siege"] > 0) == (n == 0)
+        assert sorted(c.hp_permille for c in g.steps[0] if isinstance(c, Place) and c.unit_type == "uzg2") == [
+            800] * 4 + [1000]  # (S1: the towers as captured, in both games)
+    assert launch["state"]["time"] == 1000  # (held by the launch: its control from the same state)
+    got = probe.summary(rows)[0]
+    assert got["plan"]["n"] == 1 and got["control"]["n"] == 1 and got["drill"] == "S1"
