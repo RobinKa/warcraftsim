@@ -289,9 +289,27 @@ def test_tally_counts_the_siege_and_the_towers():
     end = np.stack([_row(1, "hmtm", 0, 0, 0), _row(2, "hmtm", 0, 0, 0, flags=DEAD), _row(4, "hmtm", 0, 0, 0),
                     _row(11, "uzg2", 1, 0, 0, flags=STRUCT), _row(14, "uzg2", 1, 0, 0, flags=STRUCT)])
     got = t.row(end, {"hmtm": 2, "hfoo": 5})
-    assert got == {"drill_stage": "S1", "drill_siege": staged["drill"]["siege"], "drill_siege_alive": 1,
-                   "drill_siege_made": 2, "drill_towers": 3, "drill_towers_killed": 2,
+    assert got == {"drill_stage": "S1", "drill_siege": staged["drill"]["siege"], "drill_siege_start": 3,
+                   "drill_siege_alive": 1, "drill_siege_made": 2, "drill_towers": 3, "drill_towers_killed": 2,
                    "drill_state": "fgself-286/1000@12.0", "late_minute": 12.0}
+
+
+def test_tally_tells_the_states_own_siege_from_the_placed():
+    """A stage that places none (S4) from a state whose attacker holds siege of its own: drill_siege 0, its own at the
+    start in drill_siege_start, and those alive at the end in drill_siege_alive (bug finder 17: fgself-288's S2 and S4
+    rows read 0.10-0.24 siege units "alive" a drill with none placed)."""
+    staged = drills.stage_state(state(), 0, "S4", random.Random(0))
+    assert staged["drill"]["siege"] == 0
+    t = drills.Tally(staged, ["human", "undead"])
+    t.begin(np.stack([_row(1, "hmtm", 0, 0, 0), _row(2, "hmtm", 0, 0, 0), _row(10, "uzg2", 1, 0, 0, flags=STRUCT)]))
+    got = t.row(np.stack([_row(2, "hmtm", 0, 0, 0), _row(5, "hmtm", 0, 0, 0)]), {"hmtm": 1})
+    keys = ("drill_siege", "drill_siege_start", "drill_siege_alive", "drill_siege_made")
+    assert tuple(got[k] for k in keys) == (0, 2, 1, 1)
+    cell = probe._block([{**got, "outcome": 1.0, "race": "human", "opponent_race": "undead", "game_time": 600.0,
+                          "prod": {"trained": {"hmtm": 1}}, "opp_prod": {}}])
+    assert (cell["siege_placed"], cell["siege_start"], cell["siege_alive"]) == (0, 2, 1)
+    old = {k: v for k, v in {**got, "outcome": 0.0, "game_time": 60.0}.items() if k != "drill_siege_start"}
+    assert probe._block([old])["siege_start"] == 0  # (a row from before the field: the placed ones)
 
 
 # --------------------------------------------------------------------------------------------- the probe's cells
@@ -424,7 +442,7 @@ def test_the_drill_read_out_and_its_bar():
     assert got["orc:S1"]["diff"] == pytest.approx(0.0) and got["orc:S0"]["control"]["n"] == 0
     assert probe.bar(list(got.values())) == ["human:S1"]
     text = probe.table(list(got.values()))
-    assert "siege placed 5.0 alive 2.0" in text and "killed" in text and "PASSED by human:S1" in text
+    assert "siege placed 5.0 at start 5.0 alive 2.0" in text and "killed" in text and "PASSED by human:S1" in text
     assert "3 without a state" in text
     rows = [r for r in rows if r["probe_cell"] != "human:S1"]
     assert probe.bar(probe.summary(rows)) == []
