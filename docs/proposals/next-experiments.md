@@ -306,3 +306,7 @@ From [the weakness analysis](weakness-analysis-2026-11-28.md), one change a run 
 
 After those: the economy inputs (workers a mine, recent income), the camps as map knowledge, then the reward tests (lumber's float penalty, items at cost, experience at 0.1). Running beside them: bug finder 14 (the four masks' code, from 272's replays) and a second loss analysis (head-to-head losses between near-equal policies, undead, 272's losses to its control).
 
+## From the robotics literature (2026-12-01; the user: "do what you think makes sense")
+
+[The note](robotics-literature-2026-12-01.md) ranks eight ideas; being built (two agents, 12:00): **fortress drills** (idea 1: fortress states from the captured pools, stages S0-S4 from siege placed beside the army to the captured state unchanged, a probe burst mode first: with the siege on the field, does the policy break the undead fortress? Training drills with legged_gym-style promotion only if it does) and **exploration held for a whole game** (idea 2: `--explore-bias P,SIGMA`, a per-game bias on ~7 development order groups in half the learner's no-target training games, the behaviour log-prob with the bias). Next in line: drill specialists distilled with a value-gated KL (3), hidden-state prediction heads (4), race interference (5).
+
