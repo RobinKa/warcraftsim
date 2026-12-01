@@ -46,7 +46,8 @@ class FullGameNet(nn.Module):
                  priv: int = 0, order_temperature: float = 1.0, bins: int = 128, z: int = 0, gx: int = 0,
                  valid: int = 0, vparts: int = 0, ghost: bool = False, privileged: bool = False, fine: int = 0,
                  vtax: int = 0, vmana: int = 0, obsfull: int = 0, omask: int = 0, vbins: int = 0,
-                 vmin: float = VALUE_MIN, vmax: float = VALUE_MAX, vsigma: float = VALUE_SIGMA, ff: int = 0):
+                 vmin: float = VALUE_MIN, vmax: float = VALUE_MAX, vsigma: float = VALUE_SIGMA, ff: int = 0,
+                 belief: int = 0):
         super().__init__()
         # each transformer layer's feed-forward width (0: 4 d, PyTorch's and every network's before scripts/grow_model.py
         # --ff; in the config only when it differs, so an older checkpoint's config and architecture key stay as they were)
@@ -62,7 +63,8 @@ class FullGameNet(nn.Module):
                            **({"vtax": int(vtax)} if vtax else {}), **({"vmana": 1} if vmana else {}),
                            **({"obsfull": int(obsfull)} if obsfull else {}), **({"omask": int(omask)} if omask else {}),
                            **({"vbins": int(vbins), "vmin": float(vmin), "vmax": float(vmax), "vsigma": float(vsigma)}
-                              if vbins else {}), **({"ff": ff} if ff != 4 * int(d) else {}))
+                              if vbins else {}), **({"ff": ff} if ff != 4 * int(d) else {}),
+                           **({"belief": int(belief)} if belief else {}))
         if vmana:  # (--full-vocab's mask bits travel in the config: the actors' networks are built from it and a state
             # dict, never by set_valid, and a bit only the learner checks is a -1e9 log-probability in the update)
             from .fullvocab import mana_steps
@@ -130,6 +132,13 @@ class FullGameNet(nn.Module):
             self.priv_proj = nn.Sequential(nn.Linear(self.priv - self.vtax, d), nn.ReLU(), nn.Linear(d, d))
             nn.init.zeros_(self.priv_proj[2].weight)
             nn.init.zeros_(self.priv_proj[2].bias)
+        # --belief: the hidden part of the privileged block predicted from the policy's context (features.BELIEF_SLICES;
+        # a training loss alone, the games never read it). belief_trunk: the share of its gradient the trunk gets (a
+        # buffer: the update's CUDA graphs read it from memory; 0 in the warm-up, the head alone learns)
+        self.belief = int(belief)
+        if self.belief:
+            self.belief_head = nn.Sequential(nn.Linear(d, d), nn.ReLU(), nn.Linear(d, self.belief))
+            self.register_buffer("belief_trunk", torch.ones(()), persistent=False)
         # each order class's kind (features.IMMEDIATE, POINT, ...: which target it takes)
         self.register_buffer("order_kind", torch.zeros(n_orders, dtype=torch.long))
         # (inputs 3) the attention's bias on the enemies it remembers (features.A_MEM): -30 hides them (a network from
@@ -643,10 +652,14 @@ def evaluate(net: FullGameNet, ent, typ, cur, mask, glob, n_own, order, tgt, bx,
         lp_pt = lp_pt + _logp(fl, f.clamp(min=0))
     logp = _logp(logits, order) + uses_ptr * _logp(ptr, tgt) + uses_pt * lp_pt
     vp, vl = net.value_out(g, glob)  # (--value-bins: "vlogits" [N, parts, bins] for the loss, the value their expectation)
+    bel = None
+    if getattr(net, "belief", 0):  # (--belief: the trunk gets belief_trunk's share of the head's gradient)
+        gd = g.detach()
+        bel = net.belief_head(gd + net.belief_trunk.to(g.dtype) * (g - gd))
     return {"logp": logp, "entropy": _entropy(logits), "logits": logits, "value": vp.sum(-1), "g": g, "u": u,
             "ptr": ptr, "xl": xl, "yl": yl, "uses_ptr": uses_ptr, "uses_pt": uses_pt,
             **({"fl": fl} if fl is not None else {}), **({"vparts": vp} if net.config.get("vparts") else {}),
-            **({"vlogits": vl} if vl is not None else {})}
+            **({"vlogits": vl} if vl is not None else {}), **({"belief": bel} if bel is not None else {})}
 
 
 def anchor_kl(ev: dict, ev_ref: dict, mode: str = "reverse"):
@@ -690,6 +703,8 @@ def trained(state: dict, net: FullGameNet) -> dict:
     own, as load gives them now, not the checkpoint's."""
     own = net.state_dict()
     out = {**state, **{k: own[k] for k in DERIVED if k in own}}
+    # (--belief turned on at a restart: the head as the network has it, new)
+    out.update({k: v for k, v in own.items() if k.startswith("belief_head.") and k not in out})
     # (--value-tax turned on or off at a restart: the taxes' projection as the network has it, zero at first, or none)
     out = {k: v for k, v in out.items() if not k.startswith("tax_proj.") or k in own}
     return {**{k: v for k, v in own.items() if k.startswith("tax_proj.") and k not in out}, **out}
@@ -736,6 +751,8 @@ def adapt_config(config: dict) -> dict:
         config.pop("vtax", None)
         if fx.VTAX:
             config["vtax"] = fx.VTAX
+    if fx.BELIEF and config.get("priv") and not config.get("belief"):  # (--belief: the head, new weights)
+        config["belief"] = fx.BELIEF
     return config
 
 
@@ -839,7 +856,7 @@ def load(path, device="cpu", memory: bool | None = None, vocab: dict | None = No
     if not net.obsfull:  # (one trained with --obs-full, in a process without it: adapt_config)
         state = {k: v for k, v in state.items() if k != "kind_bias"}
     missing, unexpected = net.load_state_dict(state, strict=False)
-    if unexpected or any(not (k.startswith(("value_head.", "mem_", "priv_proj.", "priv_pol.", "tax_proj."))
+    if unexpected or any(not (k.startswith(("value_head.", "mem_", "priv_proj.", "priv_pol.", "tax_proj.", "belief_head."))
                               or k in ("order_kind", "target_temp", "ghost_bias", "kind_bias"))
                          for k in missing):
         raise RuntimeError(f"{path}: missing {missing}, unexpected {unexpected}")

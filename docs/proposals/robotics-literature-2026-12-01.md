@@ -191,6 +191,8 @@ Our privileged information has gone two ways so far: 23 numbers into the value (
 
 **Cost.** M (3-4 days). GPU: a small head (<1%). CPU: the actor holds ~3 min of chunks for 128 games.
 
+**Built (2026-12-01): `--belief W` (the "now" step).** The labels were already in every step: the privileged block the value reads (`features.PRIV`, 23 numbers). The head (`model.FullGameNet.belief_head`, an MLP d → d → 14 on the context g after the memory) predicts its hidden part (`features.BELIEF_SLICES`: the opponent's gold, lumber, food used and cap, upkeep; its side's workers, army, buildings, heroes, their levels, the army's hit points and maximum, its centre) by mean squared error over the steps with units. The trunk gets `--belief-trunk` (default 0.1) of the head's gradient, 0 for `--belief-warmup` updates (default 100) at each launch (a buffer, so the CUDA graphs keep it). Every network the run loads gets the head (`model.adapt_config`; new weights, Adam's state from zero by name); the games never read it. train.jsonl: `belief/loss`, `belief/ev` (explained variance in the batch). No actor change. The future labels (+60/+180 s) would need chunks held ~3 min: only if the "now" step shows a gain. Tests: `tests/unit/test_belief.py`. HL-Gauss's lesson (270: the head's pull on the trunk x5): the trunk's share is its own knob, and `grad_norm` (0.14 in 288) and `loss/kl` (~0.0008-0.0010) are the alarms.
+
 **How to judge.**
 * The explained variance of each label on held-out games (towers known against actual; the AI's air count 60 s ahead).
 * The policy term's noise scale (`--noise-scale`) and the KL drift.

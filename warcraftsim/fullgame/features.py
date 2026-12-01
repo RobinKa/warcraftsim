@@ -1116,6 +1116,19 @@ def set_z(n: int) -> None:
 # lumber, food used and cap, upkeep; then for each side (own, enemy), all its units seen or not: workers,
 # army units, buildings, heroes, the heroes' levels, the army's hit points and maximum, its centre (x mirrored, y)
 PRIV = 5 + 2 * 9
+# --belief (selfplay; the robotics note of 2026-12-01, idea 4: privileged labels, not privileged actions): an auxiliary
+# head on the policy's context predicts the privileged block's hidden part, the opponent's gold, lumber, food used and
+# cap, upkeep (0-4) and its side's units (14-22: workers, army, buildings, heroes, their levels, the army's hit points
+# and maximum, its centre); the own side's (5-13) the player sees. The head's outputs: BELIEF (0: none). A run with it
+# gives every network it loads the head (model.adapt_config: new weights); a network trained with it keeps it
+BELIEF_SLICES = ((0, 5), (5 + 9, 5 + 18))
+BELIEF_N = sum(b - a for a, b in BELIEF_SLICES)
+BELIEF = 0
+
+
+def set_belief(on) -> None:
+    global BELIEF
+    BELIEF = BELIEF_N if on else 0
 # (selfplay --value-tax) and after it the game's taxes, for the value alone: the share of its income the opponent loses
 # and the share it loses itself (View.tax; < 0 a bonus, 0 untaxed and in evaluation games); 0: none
 VTAX = int(os.environ.get("WARCRAFTSIM_VALUE_TAX", 0))

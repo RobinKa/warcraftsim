@@ -4879,6 +4879,24 @@ def second_anchor_kl(ev: dict, b: dict, own, n_units, seq, args):
     return (anchor_kl(ev, ev2, args.ref2_kl_mode) * own).sum() / n_units
 
 
+def belief_loss(net: FullGameNet, ev: dict, glob: torch.Tensor, valid: torch.Tensor | None = None) -> tuple:
+    """--belief: the head's mean squared error on the privileged block's hidden part (features.BELIEF_SLICES: the
+    opponent's resources and its side's units, the block's own scales ~0-1) over the steps with units, and its
+    explained variance in the batch (1 - the error over the labels' variance; static shapes, no syncs): (the loss, the
+    statistics)."""
+    p = glob[..., glob.shape[-1] - net.priv:].float()
+    y = torch.cat([p[..., a:b] for a, b in fx.BELIEF_SLICES], -1)
+    se = (ev["belief"].float() - y) ** 2
+    w = valid.float()[:, None] if valid is not None else torch.ones_like(se[:, :1])
+    n = w.sum().clamp(min=1)
+    loss = (se * w).sum() / n / se.shape[-1]
+    mean = (y * w).sum(0) / n
+    var = (((y - mean) ** 2) * w).sum() / n
+    with torch.no_grad():
+        explained = 1 - (se * w).sum() / n / var.clamp(min=1e-8)
+    return loss, {"belief/loss": loss.detach(), "belief/ev": explained}
+
+
 def bins_value_loss(net: FullGameNet, ev: dict, ret: torch.Tensor, valid: torch.Tensor | None = None) -> tuple:
     """--value-bins: the value's loss, HL-Gauss's cross-entropy (model.value_ce) mean over the steps (`valid` [N]: the
     padding steps out) -> (the loss, its statistics: "value/mse" the expectation's squared error, as loss/value was
@@ -4997,6 +5015,11 @@ def ppo_update(net: FullGameNet, ref: FullGameNet | None, opt, steps: list[dict]
                     v_loss = 0.5 * se.mean()
             entropy = (ev["entropy"] * own).sum() / n_units
             loss = args.vf_coef * v_loss - args.ent_coef * entropy
+            l_belief = None
+            if "belief" in ev and getattr(args, "belief", 0.0) > 0:  # (--belief: in the value's warm-up too)
+                l_belief, bstats = belief_loss(net, ev, mb["glob"], mb.get("valid"))
+                loss = loss + args.belief * l_belief
+                vstats = {**vstats, **bstats}
             if not warmup:
                 loss = loss + pg
             ref_kl = torch.zeros((), device=device)
@@ -5041,6 +5064,8 @@ def ppo_update(net: FullGameNet, ref: FullGameNet | None, opt, steps: list[dict]
                         named["kl"] = args.ref_kl * ref_kl
                     if ref2_kl is not None:
                         named["kl2"] = args.ref2_kl * ref2_kl
+                    if l_belief is not None:
+                        named["belief"] = args.belief * l_belief
                     if args.ent_coef or getattr(args, "opd_coef", 0.0) > 0 or (bc_iter is not None and args.bc_coef > 0):
                         named["other"] = loss - sum(named.values())
                     grads = {n: torch.autograd.grad(v, params, retain_graph=True, allow_unused=True) for n, v in named.items()}
@@ -5305,6 +5330,10 @@ class GraphedUpdate:
                 v_loss = 0.5 * (se * valid).sum() / valid.sum().clamp(min=1)
             entropy = (ev["entropy"] * own).sum() / n_units
             loss = args.vf_coef * v_loss - args.ent_coef * entropy + self.pg_coef * pg
+            if "belief" in ev and getattr(args, "belief", 0.0) > 0:  # (--belief)
+                l_belief, bstats = belief_loss(net, ev, s["glob"], valid)
+                loss = loss + args.belief * l_belief
+                vstats = {**vstats, **bstats}
             out = {"loss/policy": pg, "loss/value": v_loss, "loss/entropy": entropy, **vstats}
             ref_kl = torch.zeros((), device=self.device)
             if ref is not None and args.ref_kl > 0:
@@ -6957,6 +6986,15 @@ def main(argv: list[str] | None = None) -> int:
                                                        "masks; the behaviour log-probabilities include it, the update's "
                                                        "evaluate() does not (train.jsonl explore/clipfrac; the episode "
                                                        "rows' explore_bias). Empty: off")
+    ap.add_argument("--belief", type=float, default=0.0, help="the belief head's loss weight (the robotics note of "
+                    "2026-12-01, idea 4: privileged labels, not privileged actions): a head on the policy's context "
+                    "predicts the privileged block's hidden part (the opponent's resources and units, features."
+                    "BELIEF_SLICES) by mean squared error; every network the run loads gets the head (new weights), "
+                    "the games never read it (train.jsonl belief/loss, belief/ev). 0: off")
+    ap.add_argument("--belief-trunk", type=float, default=0.1, help="--belief: the share of the head's gradient the "
+                    "trunk (the transformer, the memory) gets after the warm-up; the head itself the whole")
+    ap.add_argument("--belief-warmup", type=int, default=100, help="--belief: this launch's first updates the head "
+                    "alone learns (the trunk's share 0)")
     ap.add_argument("--update-pause-ms", type=float, default=0.0, help="after each minibatch of the CUDA-graph update, "
                                                                      "wait for it and leave the GPU to the inference "
                                                                      "loop this long (during the update its rounds took "
@@ -7216,6 +7254,7 @@ def main(argv: list[str] | None = None) -> int:
     fx.set_econ_masks(args.econ_masks)
     fx.set_order_masks(args.order_masks)  # (--order-masks: before any network is loaded, model.load sets their tables)
     fx.set_value_tax(args.value_tax)  # (--value-tax: model.load gives every network the taxes' inputs, zero at first)
+    fx.set_belief(args.belief > 0)  # (--belief: model.load gives every network the head, new weights)
     # the strategy block with the modes' part (--z-comp: it too, its kinds off), the target army's mix, the composition
     # kinds and the items bought, as asked: model.load grows older networks' (zero weights)
     if (width := strat.block_width(args.z_modes, args.z_mix, args.z_comp, args.z_shop)):
@@ -7801,6 +7840,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     agent_steps, update, episodes = ((resumed["steps"], resumed["update"], resumed["episodes"]) if resumed
                                      else (0, 0, 0))
+    belief_from = update + args.belief_warmup  # (--belief: this launch's warm-up, the head alone)
     bc_iter = None
     updater = GraphedUpdate(net, ref, opt, args, device) if graphed else None
     intake = Intake(out_q, args.batch_steps, args.learner_intake)  # (--learner-intake: read ahead in the update's pauses)
@@ -7987,6 +8027,9 @@ def main(argv: list[str] | None = None) -> int:
             if native is not None:  # (the inference loop's statistics: rounds during the update apart)
                 native.loop.learner_busy = 1
             measured = {}
+            for m in (net, xnet):  # (--belief: the trunk's share of the head's gradient, 0 in the warm-up; the
+                if m is not None and getattr(m, "belief", 0):  # main exploiter's alike)
+                    m.belief_trunk.fill_(args.belief_trunk if update >= belief_from and args.belief > 0 else 0.0)
             if memory_fade_on:  # (published with the weights: the actors see it too)
                 net.ghost_bias.fill_(-8.0 * max(0.0, 1.0 - update / args.memory_fade))
             if obs_fade_on:  # (--obs-fade: the new entity kinds, likewise; not in a fork of a network that sees them)
