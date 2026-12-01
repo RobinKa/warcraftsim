@@ -362,20 +362,22 @@ def _f16(a: np.ndarray) -> np.ndarray:
 
 
 _ITEM = struct.Struct("<HHHHHBf")  # key length, n, n_own, F, G, flags, guide
-_SHARED_NOISE, _AVAIL, _H = 1, 2, 4
+_SHARED_NOISE, _AVAIL, _H, _EXPLORE = 1, 2, 4, 8
 
 
 def pack_request(items: list[tuple[str, dict]]) -> bytes:
     """[(network key, view step)] -> bytes: per item its sizes, then the entities' features (float16, the n
-    used), types and current orders (int16), the global vector (float32), the available orders (bits) and
-    the memory's state going in (float32)."""
+    used), types and current orders (int16), the global vector (float32), the available orders (bits),
+    the memory's state going in (float32) and a biased game's bias over the order classes (--explore-bias: its
+    nonzero classes, of them the available ones when the step has a mask, as uint16 indices and float32 values; the
+    rows encode no other, explore.encode)."""
     out = [struct.pack("<B", len(items))]
     for key, st in items:
         n, kb = int(st["n"]), key.encode()
         ent, glob = st["ent"], np.asarray(st["glob"], np.float32)
-        avail, h = st.get("avail"), st.get("h")
+        avail, h, bias = st.get("avail"), st.get("h"), st.get("explore")
         flags = (_SHARED_NOISE if st.get("shared_noise") else 0) | (_AVAIL if avail is not None else 0) | \
-            (_H if h is not None else 0)
+            (_H if h is not None else 0) | (_EXPLORE if bias is not None else 0)
         out.append(_ITEM.pack(len(kb), n, int(st["n_own"]), ent.shape[1], len(glob), flags, float(st.get("guide") or 0.0)))
         out += [kb, _f16(ent[:n]).tobytes(), np.ascontiguousarray(st["type"][:n], np.int16).tobytes(),
                 np.ascontiguousarray(st["cur"][:n], np.int16).tobytes(), glob.tobytes()]
@@ -385,6 +387,15 @@ def pack_request(items: list[tuple[str, dict]]) -> bytes:
         if h is not None:
             hh = np.asarray(h, np.float32)
             out += [struct.pack("<H", len(hh)), hh.tobytes()]
+        if bias is not None:
+            b = np.asarray(bias, np.float32)
+            keep = b != 0
+            if avail is not None:
+                k = min(len(a), len(b))
+                keep[:k] &= a[:k]
+                keep[k:] = False
+            idx = np.flatnonzero(keep)
+            out += [struct.pack("<HH", len(b), len(idx)), idx.astype(np.uint16).tobytes(), b[idx].tobytes()]
     return b"".join(out)
 
 
@@ -412,6 +423,12 @@ def unpack_request(data: bytes) -> list[tuple[str, dict]]:
         if flags & _H:
             (nh,) = struct.unpack("<H", take(2))
             st["h"] = np.frombuffer(take(4 * nh), np.float32)
+        if flags & _EXPLORE:  # (--explore-bias: the bias over the order classes, zeros where none came)
+            nb, k = struct.unpack("<HH", take(4))
+            idx = np.frombuffer(take(2 * k), np.uint16)
+            bias = np.zeros(nb, np.float32)
+            bias[idx[idx < nb]] = np.frombuffer(take(4 * k), np.float32)[idx < nb]
+            st["explore"] = bias
         if flags & _SHARED_NOISE:
             st["shared_noise"] = True
         if guide:

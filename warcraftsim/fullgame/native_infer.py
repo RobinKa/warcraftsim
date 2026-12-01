@@ -140,7 +140,10 @@ class NativeServer:
         pools = int(cfg.get("graph_pools", 1))
         self.infer = Inference(self.nets, device, top, True, buckets=infer_rows(cfg.get("infer_rows"), top),
                                thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), fuse=fuse,
-                               generator=self.generator, capture_mode="thread_local", pools=pools, **prec)
+                               generator=self.generator, capture_mode="thread_local", pools=pools,
+                               explore=bool(cfg.get("explore_bias")), **prec)
+        # (--explore-bias: the current network's graphs decode a learner's biased rows' avail numbers, explore.encode; the
+        # loop copies a row's avail as it is, so its rows and widths are as before. The past snapshots' graphs: without)
         prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
         self.past = Inference(self.nets, device, prows[-1], True, buckets=prows, thread=False,
                               entities=tuple(cfg.get("infer_past_entities", (64,))), fuse=fuse,

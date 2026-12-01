@@ -57,6 +57,7 @@ import torch
 # memory held): the inference calls' and the update's compiled kernels are loaded from here at a restart
 os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(Path.home() / ".cache" / "torchinductor"))
 
+from . import explore as xplore
 from . import features as fx
 from . import modes as zmodes
 from . import late as late_game
@@ -259,9 +260,11 @@ def own_stream(device, priority: int = 0) -> torch.cuda.Stream:
 
 
 def packed_call(net: FullGameNet, x: torch.Tensor, G: int, NO: int, d: int, bf16: bool, generator, guided: bool,
-                mixed: bool, noise: dict | None = None) -> torch.Tensor:
+                mixed: bool, noise: dict | None = None, explore: bool = False) -> torch.Tensor:
     """The network's act() from one packed input [B, W] (Inference._launch's rows) to one packed output [B, cols]: its
-    calls' function (Inference._fn; paststack.PastStack's per slot). `noise`: act's draws made by the caller (model.act)."""
+    calls' function (Inference._fn; paststack.PastStack's per slot). `noise`: act's draws made by the caller (model.act).
+    `explore` (--explore-bias, Inference(explore=True)): the rows' avail numbers carry a bias over the order classes
+    (explore.encode), added to the order logits after the masks (act's order_bias); a row without one adds zeros."""
     # one tensor in and one out: each copy to or from the GPU is a driver call of its own
     # (seven inputs were seven, seven outputs seven waits)
     B = x.shape[0]
@@ -278,12 +281,14 @@ def packed_call(net: FullGameNet, x: torch.Tensor, G: int, NO: int, d: int, bf16
     tens = torch.floor(flag / 10.0) if guided else torch.zeros_like(flag)
     shared = flag - 10.0 * tens > 1.5
     guide = torch.where(tens > 0, tens / 10.0, torch.ones_like(tens)) if guided else None
+    bias = xplore.decode(x[:, a + 1:a + 1 + NO]) if explore else None  # (--explore-bias: avail's numbers past 50)
     # (cache_enabled False: each call casts the weights it reads, so weights copied into them, a reloaded
     # network's or a past snapshot's into its slot, are what the graph computes with)
     with torch.autocast(x.device.type, dtype=torch.bfloat16, enabled=bf16, cache_enabled=False):
         out = act(net, ent, typ, cur, mask, glob, n_own, avail, x[:, a + 1 + NO:] if d else None,
                   generator=generator, shared=shared, guide=guide, heads_fp32=mixed,
-                  **({"noise": noise} if noise is not None else {}))
+                  **({"noise": noise} if noise is not None else {}),
+                  **({"order_bias": bias} if bias is not None else {}))
     return torch.cat([out["order"].float(), out["tgt"].float(), out["bx"].float(), out["by"].float(),
                       out["logp"].float(), out["value"].float()[:, None], out["entropy"].float()[:, None]]
                      + ([out["h"].float()] if d else []), 1)
@@ -296,7 +301,7 @@ class Inference:
                  thread: bool = True, entities: tuple[int, ...] = (fx.MAX_ENT,), shared: "SharedRows | None" = None,
                  fuse: bool = False, bf16: bool = False, generator: torch.Generator | None = None,
                  capture_mode: str = "global", guide: bool = False, tf32: bool = False, mixed: bool = False,
-                 pools: int = 1):
+                 pools: int = 1, explore: bool = False):
         """`buckets`: the batch sizes its compiled calls pad to (the smallest that fits; default: just
         max_batch); `entities`: likewise the entity counts (a call padded 4 rows of ~47 entities to
         16 x 160: ~50 times the attention). `thread` False: no batching thread of its own (the
@@ -306,6 +311,10 @@ class Inference:
         # guide: rows can carry a classifier-free guidance weight (model.act; --eval-guide): every call then runs the
         # network twice, so only the evaluation worker's (its games are all evaluation games)
         self.guide = guide
+        # explore (--explore-bias): its calls read a bias over the order classes from the rows' avail numbers
+        # (explore.encode: a learner's biased game's rows; any other row's add zeros). The current network's calls
+        # alone: only the learner's rows carry one (a past snapshot's Inference, an evaluation worker's: without)
+        self.explore = bool(explore)
         self.shared = shared  # view steps given as {"n", "n_own", "row"}: their rows there
         # fuse: the call compiled (torch.compile, inductor: fused kernels) before its CUDA graph is captured.
         # A call was ~150 small kernels on ~10 rows: the GPU waited between them more than it computed.
@@ -406,10 +415,11 @@ class Inference:
         if net not in self._fns:
             G, NO, d = net.config["G"], net.config["n_orders"], net.config["d"] if net.memory else 0
             ref = weakref.ref(net)  # (not the network itself: the entry would keep it alive)
-            bf16, gen, guided, mixed = self.bf16, self.generator, self.guide, self.mixed
+            bf16, gen, guided, mixed, explore = self.bf16, self.generator, self.guide, self.mixed, self.explore
 
             def packed_act(x):
-                return packed_call(ref(), x, G, NO, d, bf16, gen, guided, mixed)
+                return packed_call(ref(), x, G, NO, d, bf16, gen, guided, mixed,
+                                   **({"explore": True} if explore else {}))
             if self.fuse:  # (compiled at the shape's first calls, before its graph's capture)
                 packed_act = torch.compile(packed_act, dynamic=False)
             self._fns[net] = packed_act
@@ -513,6 +523,7 @@ class Inference:
                     avail[i, 0] = 2.0
                 if st.get("guide"):  # (--eval-guide: the weight with the flags, see packed_act)
                     avail[i, 0] += 10.0 * round(10.0 * st["guide"])
+                xplore.encode(avail[i], st.get("explore"))  # (--explore-bias: as SharedRows.write)
                 if d and st.get("h") is not None:  # (none: the game's start, zeros)
                     hs[i] = st["h"]
         own = n_own[:len(sts)].astype(np.int64)
@@ -575,7 +586,7 @@ class Inference:
         return res
 
 
-ST_FIELDS = ("ent", "type", "cur", "glob", "n", "n_own", "avail", "h")  # what a network call needs of a view step
+ST_FIELDS = ("ent", "type", "cur", "glob", "n", "n_own", "avail", "h", "explore")  # what a call needs of a view step
 
 
 class SharedRows:
@@ -617,6 +628,9 @@ class SharedRows:
             self.avail[r, 0] = 2.0
         if st.get("guide"):  # (--eval-guide: the weight with the flags)
             self.avail[r, 0] += 10.0 * round(10.0 * st["guide"])
+        # (--explore-bias: a learner's biased game's bias over the order classes, in its available classes' numbers,
+        # explore.encode: the C++ loop copies a row's avail as it is, and the current network's calls decode it)
+        xplore.encode(self.avail[r], st.get("explore"))
         h = st.get("h")
         self.h[r, :len(h) if h is not None else self.h.shape[1]] = h if h is not None else 0.0
 
@@ -924,7 +938,8 @@ def inference_main(cfg: dict, conns: list, stop, in_thread: bool = False) -> Non
     prec = precision_flags(cfg.get("infer_precision"))  # (--infer-precision)
     infer = Inference(nets, device, top, cfg["compile"], buckets=infer_rows(cfg.get("infer_rows"), top),
                       thread=False, entities=tuple(cfg.get("infer_entities", (48, 96))), shared=shared, fuse=fuse,
-                      generator=generator, capture_mode=mode, pools=int(cfg.get("graph_pools", 1)), **prec)
+                      generator=generator, capture_mode=mode, pools=int(cfg.get("graph_pools", 1)),
+                      explore=bool(cfg.get("explore_bias")), **prec)  # (--explore-bias: the learner's rows' bias)
     prows = past_rows(cfg.get("infer_past_rows"))  # (--infer-past-rows)
     past = Inference(nets, device, prows[-1], cfg["compile"], buckets=prows, thread=False,
                      entities=tuple(cfg.get("infer_past_entities", (64,))),
@@ -1313,6 +1328,8 @@ class Trajectory:
                            "avail": st.get("avail"),
                            "h": st.get("h"),  # the memory's state going in (None: the game's start, or none)
                            "done": False, "version": res["version"]})
+        if self.cfg.get("explore_bias"):  # (--explore-bias: 1 a biased game's step, its log-probability the biased
+            self.steps[-1]["xb"] = 0.0 if st.get("explore") is None else 1.0  # policy's: the update's explore/ stats)
         if self.cfg.get("unit_credit", 0.0) > 0:  # (--unit-credit: each own unit's id, for its local reward)
             self.steps[-1]["ids"] = st["sel"][:self.steps[-1]["n_own"], fx.C_ID].astype(np.int64)
         if "pent" in st:  # (--opsd-coef: the privileged view of the step, the self-distillation's teacher's)
@@ -3081,6 +3098,18 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
     shared_noise = random.random() < cfg.get("shared_noise", 0.0) if replay is None else replay["shared_noise"]
     if rec is not None:
         rec["shared_noise"] = shared_noise
+    # --explore-bias P,SIGMA (explore.py): in P of the eligible games (training, the learner's side, no target) that side's
+    # order logits lean all game by a bias per order group drawn now, b_g ~ N(0, SIGMA^2); never the opponent side. Its
+    # class vectors: before the side's first hero (the altar heroes' trains left out) and after. The episode row's
+    # explore_bias: the drawn vector (None: eligible, left unbiased)
+    explore: dict[int, tuple] = {}
+    explore_b = None
+    explore_ok = xplore.eligible(cfg, opp, train, keys.get(side), side in trajs, side in zs, grpo is not None)
+    if explore_ok and random.random() < cfg["explore_bias"][0]:
+        explore_b = xplore.draw(cfg["explore_bias"][1], random)
+        groups = xplore.class_groups(vocab)
+        explore[side] = (xplore.class_bias(groups, explore_b, xplore.altar_hero_classes(vocab)),
+                         xplore.class_bias(groups, explore_b))
     values, scale = worker_valued(cfg["values"], cfg.get("worker_value", 1.0)), cfg["shaping_scale"]  # (--worker-value)
     shaping = opp.get("shaping", cfg["shaping"])  # (the potential goes back to 0 with the weight it was paid with)
     # (--research-value: a late start's research levels, set up with no event, count as its placed units do)
@@ -3165,6 +3194,8 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
                 sts[s]["shared_noise"] = True
             if opp.get("eval_key") == "current+zg" and s == side and s in zs:  # (--eval-guide)
                 sts[s]["guide"] = cfg["eval_guide"]
+            if s in explore:  # (--explore-bias: the altar heroes' bias once the side has a hero, View.free_hero)
+                sts[s]["explore"] = explore[s][0 if getattr(bots[s].view, "free_hero", False) else 1]
         results = infer.request([(keys[s], sts[s]) for s in live]) if live and not replaying else []
         spans = {}
         for s, res in zip(live, results):
@@ -3405,6 +3436,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
            if heur is not None else {}),
         **({"max_own": bots[side].view.max_own, "max_ent": bots[side].view.max_ent} if side in bots else {}),
         **({"shared_noise": shared_noise} if cfg.get("shared_noise", 0.0) > 0 else {}),
+        **({"explore_bias": xplore.episode_value(explore_b)} if explore_ok else {}),  # (--explore-bias: None, unbiased)
         **({"z_build": builders[side].log, "z_refusals": builders[side].why,
             "z_blocked": {c: dict(v) for c, v in builders[side].blocked.items()}} if side in builders else {}),
         **({"z_modes": trackers[side].report()} if side in trackers else {}),
@@ -3691,7 +3723,8 @@ def actor_main(wid: int, cfg: dict, out_q, stop, render_q, conns: list | None = 
             while nets.current is None and not stop.is_set() and os.getppid() == cfg["learner_pid"]:
                 time.sleep(1)
                 nets.reload()
-            infer = Inference(nets, device, 2 * cfg["games_per_actor"], cfg["compile"])
+            infer = Inference(nets, device, 2 * cfg["games_per_actor"], cfg["compile"],
+                              explore=bool(cfg.get("explore_bias")))  # (its calls are every network's: past ones add zeros)
         evals = cfg.get("eval_games_per_actor", 0)
         if cfg.get("eval_games"):  # (--eval-games: that many in all, the first actors one more than the rest)
             evals = cfg["eval_games"] // cfg["actors"] + (wid < cfg["eval_games"] % cfg["actors"])
@@ -4262,6 +4295,8 @@ def collate(steps: list[dict], device, width: int | None = None, with_labels: bo
             **({"ladv": t(ladv)} if ladv is not None else {}),
             **({"uadv": t(np.array([s.get("uadv", 0.0) for s in steps], np.float32))}  # (--upgo)
                if any("uadv" in s for s in steps) else {}),
+            **({"xb": t(np.array([s.get("xb", 0.0) for s in steps], np.float32))}  # (--explore-bias: biased steps)
+               if any("xb" in s for s in steps) else {}),
             **{k: t(v) for k, v in acts.items()}, "logp": t(logp), "avail": t(avail) if avail is not None else None,
             "adv": t(np.array([s["adv"] for s in steps], np.float32)),
             "ret": t(np.array([s["ret"] for s in steps], np.float32)),
@@ -4808,6 +4843,30 @@ def bins_value_loss(net: FullGameNet, ev: dict, ret: torch.Tensor, valid: torch.
     return mean(ce), {"value/mse": 0.5 * mean(se), "value/width": mean(width), "value/clipped": mean(clipped)}
 
 
+def explore_counts(ratio: torch.Tensor, own: torch.Tensor, xb: torch.Tensor, clip: float) -> dict:
+    """--explore-bias: a minibatch's own units in biased games' steps (xb [N]: 1 such a step), those whose ratio
+    pi_theta / pi_biased is outside the clip range and those under it, and all its own units: sums (explore_stats makes
+    the update's shares of them; a mean of the minibatches' sums over another such mean is their sums' share)."""
+    u = own * xb[:, None]
+    return {"explore/units_n": u.sum(), "explore/clip_n": (((ratio - 1).abs() > clip).float() * u).sum(),
+            "explore/low_n": ((ratio < 1 - clip).float() * u).sum(), "explore/own_n": own.sum()}
+
+
+def explore_stats(stats: dict) -> dict:
+    """An update's statistics with explore_counts' sums made train.jsonl's shares, in place: explore/unit_share (the
+    biased units of all), explore/clipfrac (of the biased units, the ratio outside the clip range: no gradient on the
+    clipped side) and explore/clip_low (of them, under 1 - clip); the last two only with biased units in the batch."""
+    n = stats.pop("explore/units_n", None)
+    if n is None:
+        return stats
+    clipped, low, own = stats.pop("explore/clip_n", 0.0), stats.pop("explore/low_n", 0.0), stats.pop("explore/own_n", 0.0)
+    stats["explore/unit_share"] = float(n) / max(float(own), 1e-9)
+    if n > 0:
+        stats["explore/clipfrac"] = float(clipped) / float(n)
+        stats["explore/clip_low"] = float(low) / float(n)
+    return stats
+
+
 def ppo_update(net: FullGameNet, ref: FullGameNet | None, opt, steps: list[dict], args, warmup: bool, device,
                chunks: list[list[dict]] | None = None, bc_iter=None, measure: bool = False, terms: bool = False) -> dict:
     """PPO epochs over the steps; for a network with memory over sequences cut from `chunks` (the
@@ -4941,13 +5000,15 @@ def ppo_update(net: FullGameNet, ref: FullGameNet | None, opt, steps: list[dict]
             with torch.no_grad():
                 approx_kl = (((ratio - 1) - log_ratio) * own).sum() / n_units
                 clipfrac = (((ratio - 1).abs() > args.clip).float() * own).sum() / n_units
+                xstats = explore_counts(ratio, own, mb["xb"], args.clip) if "xb" in mb else {}  # (--explore-bias)
             for k, v in (("loss/policy", pg), ("loss/value", v_loss), ("loss/entropy", entropy), ("loss/kl", approx_kl),
-                         ("loss/clipfrac", clipfrac), ("loss/ref_kl", ref_kl), ("grad_norm", gn), *vstats.items()):
+                         ("loss/clipfrac", clipfrac), ("loss/ref_kl", ref_kl), ("grad_norm", gn), *vstats.items(),
+                         *xstats.items()):
                 stats.setdefault(k, []).append(v.detach())
     net.eval()
     if meter is not None:
         return meter.parts(len(steps) / max(1, meter.k.get("all", 1)))
-    return {k: float(torch.stack(v).float().mean()) for k, v in stats.items()}
+    return explore_stats({k: float(torch.stack(v).float().mean()) for k, v in stats.items()})
 
 
 RESUME_TRIES = 3  # the target builder's resume of a stalled frame, at most this often a frame
@@ -5217,6 +5278,8 @@ class GraphedUpdate:
         with torch.no_grad():
             out["loss/kl"] = (((ratio - 1) - log_ratio) * own).sum() / n_units
             out["loss/clipfrac"] = (((ratio - 1).abs() > args.clip).float() * own).sum() / n_units
+            if "xb" in s:  # (--explore-bias: the biased games' units against the clip; static shapes, no syncs)
+                out.update(explore_counts(ratio, own, s["xb"], args.clip))
         return loss, out
 
     def _static(self, mb: dict, b: dict | None) -> tuple[dict, dict | None]:
@@ -5420,7 +5483,7 @@ class GraphedUpdate:
                 self._pause(pause / 1000)
         net.eval()
         keys = dict.fromkeys(k for o in outs for k in o)  # (some only in some minibatches: --opsd-coef's, with a privileged view)
-        stats = {k: float(torch.stack([o[k] for o in outs if k in o]).float().mean()) for k in keys}
+        stats = explore_stats({k: float(torch.stack([o[k] for o in outs if k in o]).float().mean()) for k in keys})
         return {**stats, "adv/std": float(advs.std())} if stats else stats  # (the scale a GRPO bonus meets)
 
 
@@ -6813,6 +6876,16 @@ def main(argv: list[str] | None = None) -> int:
                                                                   "with one noise vector a step (the same distributions, "
                                                                   "coordinated choices: a group's target points had "
                                                                   "scattered); the episode rows say which, for an A/B")
+    ap.add_argument("--explore-bias", default="", help="P,SIGMA: exploration held for a whole game (explore.py; the "
+                                                       "robotics note of 2026-12-01, idea 2). In a share P of the "
+                                                       "learner's no-target training games (its side only; never an "
+                                                       "evaluation game, a target game, a --real-share launch) a bias per "
+                                                       "order group (tier, research, expansion, tech buildings, siege and "
+                                                       "air, a second or tavern hero, shop buys) drawn for the game, "
+                                                       "N(0, SIGMA^2), is added to those classes' order logits after the "
+                                                       "masks; the behaviour log-probabilities include it, the update's "
+                                                       "evaluate() does not (train.jsonl explore/clipfrac; the episode "
+                                                       "rows' explore_bias). Empty: off")
     ap.add_argument("--update-pause-ms", type=float, default=0.0, help="after each minibatch of the CUDA-graph update, "
                                                                      "wait for it and leave the GPU to the inference "
                                                                      "loop this long (during the update its rounds took "
@@ -7017,6 +7090,10 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--learner-intake reads the actors' queue in the update's pauses: --update-pause-ms above 0")
     if value_bins_error(args):
         ap.error(value_bins_error(args))
+    try:  # (--explore-bias: P,SIGMA checked before any game starts)
+        xplore.spec(args.explore_bias)
+    except ValueError as e:
+        ap.error(str(e))
     fx.ACTIVE_F = args.features  # (the cloning loss's data workers fork from here: they inherit it)
     os.environ["WARCRAFTSIM_FEATURES"] = str(args.features)  # (and processes started anew: actors, videos)
     if args.valid_mask and args.inputs < 2:
@@ -7528,6 +7605,7 @@ def main(argv: list[str] | None = None) -> int:
            "tie_break": args.tie_break, "tie_value": args.tie_value, "compile": bool(args.compile), "native_obs": bool(args.native_obs),
            "real_share": args.real_share, "curriculum_below": args.curriculum_below, "real_map": args.real_map, "infer_batch": 64, "infer_streams": args.infer_streams, "infer_pipeline": args.infer_pipeline,
            "infer_fuse": args.infer_fuse, "game_cuts": args.game_cuts, "shared_noise": args.shared_noise,
+           "explore_bias": list(xplore.spec(args.explore_bias) or ()) or None,  # (--explore-bias: [P, SIGMA], None off)
            "unit_credit": args.unit_credit, "unit_gamma": args.unit_gamma, "upgo": args.upgo,
            "hero_level_value": args.hero_level_value,
            "features": args.features, "eval_checkpoints": [str(c) for c in args.eval_checkpoints or []],
