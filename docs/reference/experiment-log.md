@@ -3253,3 +3253,5 @@ The archive (22:22-22:44): runs <=262's heavy files to the box, 3,209 files, 52.
 **`fgself-286`** (23:40, code bcd4737): **14 layers again, clean**: 269's EMA grown with the fixed tool (the full 176-column entity input; 278-280 had 125 and ran into the 32-stream bug), at the stream fix, shared pools and the anchor memory fix; `--econ-masks 32767`, `--nan-dump 1`. Control: 269's EMA (and 285's).
 
 `fgself-286`'s first launch stopped at its start (23:45): 285's EMA (d 384) as an evaluation checkpoint has a wider memory than the run's 192 (`native_infer.check_memory_widths`, today's safety check). Relaunched (23:48, aadf175) with 269's EMA and the soup as evaluation checkpoints: graphs in 241 s, updates 1-6 finite (kl 0.0009-0.0018), 10.2 GB at 346 W. The 14-layer network trains now (the stream fix). Box pointed at aadf175; background budget makes burst-286 at 26.9M (evals 269's EMA, 281's EMA (the same recipe at 10 layers), the soup).
+
+`fgself-286` at 8.3M (00:43): clean (no OOM/NaN; the exploiter's updates captured; GPU 12.0 GB at 323 W), SPS 2,770; vs the AI race-balanced 0.890 ±0.043 (235); h2h vs 269's EMA 0.452 (94). Disk 98 GB, RAM 8 GB available.
