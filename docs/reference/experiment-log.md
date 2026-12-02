@@ -3327,3 +3327,13 @@ The archive (22:22-22:44): runs <=262's heavy files to the box, 3,209 files, 52.
 burst-levers interim (13:58, 689 games; the h2h column is 269's score against the spec, so the spec's is 1 minus it): hero rule 1,916 ±29 (269's EMA 1,916 ±7), **h2h 0.565 for the spec** (124), by race orc 1,764 vs 1,606 (+158: Far Seer), night elf +58, human level, undead -88; router 1,922 ±32, h2h 0.541 (97), undead +95, human -81; router + hero rule 1,940 ±28, h2h 0.511 (134), long games vs insane 0.71 (14). The hero rule hit its table in 428 of 428 sides that made a hero. Interim only (±0.085 h2h); the verdict at ~15:33.
 
 burst-levers interim 2 (14:46, 1,538 games; specs' own h2h scores): **hero rule h2h 0.553 ±0.056 (276), 1,927 ±20 vs 269's 1,914 ±7**, by race night elf +108, orc +72, human +16, undead -88; **router h2h 0.480 (244), 1,887 ±21** (undead +59, human -81: the held-out +39 not showing); **router + hero rule h2h 0.553 ±0.053 (318), 1,947 ±19** (+33). Hero rule hit rate 933 of 933.
+
+**burst-levers verdict** (13:19-15:40, 2,341 games; the specs' own h2h scores against plain 269's EMA):
+
+| policy | h2h vs 269's EMA | pooled | vs insane | by own race (269's EMA: hu 1,853 / ne 1,791 / or 1,705 / un 2,053) |
+|---|---|---|---|---|
+| 269's EMA + hero rule (P1) | **0.553 ±0.046** (403) | **1,940 ±17** (+27) | 0.924 (0.874) | 1,891 / 1,893 / 1,777 / **1,973** |
+| race router (P2) | 0.489 ±0.046 (427) | 1,896 ±16 (-17) | 0.856 | 1,775 / 1,811 / 1,702 / 2,102 |
+| router + hero rule (P3) | **0.564 ±0.042** (486) | **1,954 ±16** (+41) | 0.950 | 1,876 / 1,904 / 1,778 / 2,064 |
+
+**P1 (the hero rule) holds** (+27 pooled, h2h +37 Elo at ~2.3 SE; the analysis predicted +37): human +38, night elf +102, orc +72, but **undead -80** (its table came from the weakest residuals) -> preset `best-2026-12-02` leaves undead free. **P2 (the router) does not**: -17 pooled, h2h 0.489; the held-out +39 of the rating-levers analysis was the max over 29 policies' noisy race cells and did not survive a direct test (its undead expert, 288's EMA, does help undead: 2,102 / 2,064). P3's +41 is the hero rule plus the router's undead. A run trained with `--hero-picks` now plays its own evaluation games and bursts with the rule (the masked heroes' logits get no gradient). Next: **T1 = `fgself-291`, 269's EMA + `--hero-picks best-2026-12-02` in training**, judged against 269's EMA with the same rule (spec 269ema-heropick2) and without; the λ fork (T2) follows against 291.

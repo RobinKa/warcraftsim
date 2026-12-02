@@ -341,3 +341,22 @@ creeping, no expansion.
    * **If it holds:** distill it into one network, or train race-routed feed-forward experts (robotics idea 5).
 3. **Judge every lever on the long games too.** The long game against insane night elf and human is lost outright.
    Hero development, research and λ (above) aim there.
+
+
+## The probes' outcome (burst-levers, 2026-12-02, 2,341 games)
+
+* **The hero rule (P1) holds.**
+  * Head to head against plain 269's EMA: 0.553 ±0.046.
+  * Pooled: +27. Against insane: 0.924, against 0.874.
+  * By race: human +38, night elf +102, orc +72, undead -80. That matches the predicted +37 for the three races whose
+    residuals were strong.
+  * The undead table came from the weakest evidence and cost -80, so the rule now leaves undead free
+    (`best-2026-12-02`).
+* **The race router (P2) does not hold**: -17 pooled, head to head 0.489. The held-out +39 picked the best of 29
+  policies on noisy race cells: the out-of-sample split still selected on noise shared across the halves (the same
+  burst games' opponents and windows). Only the undead expert (288's EMA) carried over: undead 2,102 against 2,053.
+
+**Lessons for the analysis tools.**
+
+* A residual that is close to randomized (the first hero is drawn before anything happens) predicted its probe well.
+* A max over policies, even cross-validated, did not.
