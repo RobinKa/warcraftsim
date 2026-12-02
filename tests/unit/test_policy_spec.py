@@ -345,10 +345,11 @@ def test_hero_picks_on_the_training_games_agent_sides(monkeypatch):
     ep, bots, _ = _play(monkeypatch, {"name": "script:ai-insane", "kind": "ai"}, ("orc", "human"), train=True,
                         extra={"hero_picks": table}, kinds=("agent", "ai"))
     assert len(bots) == 1 and ep["hero_pick"] == {"0": "Ofar"}
-    # an evaluation game of the run: the flag is the training games'
+    # an evaluation game of the run: its current policy plays with the rule too (policyspec.side_rule: trained with
+    # the rule, the masked heroes' logits never learned)
     ep, bots, _ = _play(monkeypatch, {"name": "script:ai-insane (real)", "kind": "ai"}, ("orc", "human"), train=False,
                         extra={"hero_picks": table}, kinds=("agent", "ai"))
-    assert getattr(bots[0].view, "hero_pick", None) is None and "hero_pick" not in ep
+    assert np.array_equal(bots[0].view.hero_pick, policyspec.hero_mask(VOCAB, "Ofar")) and ep["hero_pick"] == {"0": "Ofar"}
 
 
 def test_nothing_changes_without_a_spec_or_the_flag(monkeypatch):
@@ -365,7 +366,7 @@ def test_play_one_resolves_specs_before_the_targets_and_the_bias_after_the_draw(
     at = body.index("specs = policyspec.side_specs(cfg, keys, train)")
     assert body.index("keys[s] = policy_key(cfg, opp, s, side)") < at < body.index("zs: dict[int, dict] = {}")
     assert body.index("explore[side] = (") < body.index("explore.update(") < body.index("explore_heroes = ")
-    assert 'table = specs[s]["hero_picks"] if s in specs else cfg.get("hero_picks") if train else None' in body
+    assert "table = policyspec.side_rule(cfg, specs, keys, s, train)" in body
     assert "hero_weights=policyspec.teacher_weights(" in body
 
 
@@ -499,3 +500,19 @@ def test_the_training_flag_is_carried():
     got = remoteactor.actor_settings(hello, NS(games_per_actor=1, actors=1, name="box", host="h", port=1, wait=1.0),
                                      Path("/tmp/x"), b"k", 0)
     assert got["hero_picks"] == policyspec.hero_picks("best-2026-12-01")
+
+
+def test_side_rule_follows_the_run_to_its_current_policy():
+    from warcraftsim.fullgame import policyspec
+    table = policyspec.hero_picks("best-2026-12-02")
+    assert "undead" not in table and table["orc"] and table["human"] and table["nightelf"]
+    assert policyspec.pick(table, "undead", "orc") is None  # (undead free)
+    cfg = {"hero_picks": table}
+    keys = {0: "current", 1: "runs/fgself-269/averaged/ema-0000000026967686.pt"}
+    assert policyspec.side_rule(cfg, {}, keys, 0, train=True) is table
+    assert policyspec.side_rule(cfg, {}, keys, 1, train=True) is table  # (every agent side of a training game)
+    assert policyspec.side_rule(cfg, {}, keys, 0, train=False) is table  # (the run's current policy in evaluation)
+    assert policyspec.side_rule(cfg, {}, keys, 1, train=False) is None  # (another policy in evaluation: none)
+    assert policyspec.side_rule({}, {}, keys, 0, train=False) is None  # (no flag: as before)
+    spec = {"hero_picks": {"orc": {"human": "Ofar"}}}
+    assert policyspec.side_rule(cfg, {1: spec}, keys, 1, train=False) is spec["hero_picks"]  # (a spec's own)

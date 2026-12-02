@@ -47,6 +47,9 @@ PRESETS = {"best-2026-12-01": {
     "orc": "Ofar", "human": "Hamg",
     "nightelf": {"human": "Edem", "orc": "Edem", "nightelf": "Emoo", "undead": "Emoo"},
     "undead": {"human": "Udre", "orc": "Udea", "nightelf": "Udea", "undead": "Udre"}}}
+# (burst-levers, 2,341 games: the rule lifted human +38, night elf +102, orc +72 by own race but cost undead -80, whose
+# table came from the weakest residuals; best-2026-12-02 leaves undead free)
+PRESETS["best-2026-12-02"] = {k: v for k, v in PRESETS["best-2026-12-01"].items() if k != "undead"}
 ALTAR_RACE = {"H": "human", "O": "orc", "U": "undead", "E": "nightelf"}  # (an altar hero's code's first letter)
 KEYS = ("base", "router", "hero_picks", "bias", "note")
 STEM = re.compile(r"[\w.-]+")  # (the ratings' name: "spec avg <stem>", dashboard.ratings._SPEC)
@@ -236,6 +239,18 @@ def rel(path: str) -> str:
         return str(p.relative_to(paths.REPO_ROOT)) if p.is_absolute() else str(p)
     except ValueError:
         return str(p)
+
+
+def side_rule(cfg: dict, specs: dict, keys: dict, side: int, train: bool):
+    """The hero rule's table for a side of play_one's game: its spec's; else the run's --hero-picks (cfg) on an agent side
+    of a training game, or on the current policy's side of an evaluation game (a run trained with the rule plays its
+    evaluation games and bursts with it: the masked heroes' logits got no gradient, so without the rule it would pick them
+    as often as before); else None (another policy's side in an evaluation game: none)."""
+    if side in specs:
+        return specs[side]["hero_picks"]
+    if cfg.get("hero_picks") and (train or keys.get(side) == "current"):
+        return cfg["hero_picks"]
+    return None
 
 
 def side_specs(cfg: dict, keys: dict, train: bool) -> dict[int, dict]:

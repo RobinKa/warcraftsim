@@ -3020,7 +3020,7 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         keys[s] = policyspec.network(sp, races[s])
     hero_pick: dict[int, str] = {}
     for s in bots:
-        table = specs[s]["hero_picks"] if s in specs else cfg.get("hero_picks") if train else None
+        table = policyspec.side_rule(cfg, specs, keys, s, train)
         code = policyspec.pick(table, races[s], races[1 - s]) if table else None
         mask = policyspec.hero_mask(vocab, code) if code else None
         if mask is not None:
