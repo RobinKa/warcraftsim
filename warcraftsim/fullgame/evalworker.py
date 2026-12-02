@@ -117,6 +117,7 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
     """The settings game_loop and play_one need for the run's evaluation games, as selfplay.main makes them
     from its arguments (here from run.json's config: its arguments as strings) -> (cfg, {local evaluation
     checkpoint path: the run's own}). Training-only settings are left out: no trajectories are made."""
+    from . import policyspec  # (the hero rule's table, below)
     info = json.loads((run_dir / "run.json").read_text())
     c = info["config"]
 
@@ -141,6 +142,10 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            "features": num("features", fx.F, int), "inputs": num("inputs", 1, int),  # (--inputs, the masks)
            "inputs_summary": num("inputs_summary", 0, int),  # (--inputs-summary: the global vector's width)
            "explore_bias": None,  # (--explore-bias: training games only; play_one reads the key)
+           # (--hero-picks: the run's current policy plays its evaluation games with the rule, policyspec.side_rule; its
+           # bursts too, burst_prep copying the source run's config. Without it here the laptop's evaluation games and every
+           # burst played a run trained with the rule without it: fgself-291's first evaluation rows)
+           **({"hero_picks": policyspec.hero_picks(c["hero_picks"])} if c.get("hero_picks") else {}),
            "inputs_camps": num("inputs_camps", 0, int),  # (--inputs-camps: the same)
            "tech_mask": num("tech_mask", 0, int), "valid_mask": num("valid_mask", 0, int), "neutral": num("neutral", 0, int), "macros": num("macros", 0, int), "spells": num("spells", 0, int), "shop_items": num("shop_items", 0, int), "full_vocab": num("full_vocab", 0, int), "obs_full": num("obs_full", 0, int), "fine_points": num("fine_points", 0, int),
            "macros_off": "" if c.get("macros_off") in (None, "None") else str(c.get("macros_off")),

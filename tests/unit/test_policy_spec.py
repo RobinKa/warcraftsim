@@ -516,3 +516,18 @@ def test_side_rule_follows_the_run_to_its_current_policy():
     assert policyspec.side_rule({}, {}, keys, 0, train=False) is None  # (no flag: as before)
     spec = {"hero_picks": {"orc": {"human": "Ofar"}}}
     assert policyspec.side_rule(cfg, {1: spec}, keys, 1, train=False) is spec["hero_picks"]  # (a spec's own)
+
+
+def test_run_config_carries_the_runs_hero_rule(tmp_path):
+    """A run trained with --hero-picks: its evaluation worker (the laptop's games, every burst made from it) plays its
+    current policy with the rule (fgself-291's first evaluation rows had played without it)."""
+    run = tmp_path / "fgself-x"
+    run.mkdir()
+    c = {"map": "echo100", "eval_ai": "insane", "races": "all", "eval_checkpoints": "[]"}
+    (run / "run.json").write_text(json.dumps({"config": c}))
+    cfg, _ = evalworker.run_config(run, "h", 4, "0+0")
+    assert "hero_picks" not in cfg  # (no flag: as before)
+    (run / "run.json").write_text(json.dumps({"config": {**c, "hero_picks": "best-2026-12-02"}}))
+    cfg, _ = evalworker.run_config(run, "h", 4, "0+0")
+    assert cfg["hero_picks"] == policyspec.hero_picks("best-2026-12-02") and "undead" not in cfg["hero_picks"]
+    assert policyspec.side_rule(cfg, {}, {0: "current", 1: "/p.pt"}, 0, train=False) is cfg["hero_picks"]
