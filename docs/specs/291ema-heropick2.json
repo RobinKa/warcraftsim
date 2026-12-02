@@ -1,0 +1,3 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "note": "291's EMA (trained under the hero rule) with the rule at play time: the base from 2026-12-02 as a burst control (a plain checkpoint path would play it without the rule)"}
