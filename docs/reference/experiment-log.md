@@ -3353,3 +3353,5 @@ burst-levers interim 2 (14:46, 1,538 games; specs' own h2h scores): **hero rule 
 **`fgself-292`** (18:50, code 8135cb1): **291's EMA + `--lam 0.98`** (T2, the first hyperparameter fork of the queue: GAE λ 0.95 since the start, ~10 game seconds of real credit; 0.98 ~25 s), the hero rule inherited (best-2026-12-02), Adam from 291's 26968463 copied beside its EMA. Box pointed. Control: 291's EMA (with the rule), 269's EMA. Judge on pooled, by race and the long games.
 
 `fgself-292` started clean (updates 1-60 finite; grad_norm 0.14, kl 0.0004 as 291's; the value loss ~0.0010-0.0012 against ~0.0006, as expected with λ 0.98's longer, noisier targets). Fork-check clean; background budget makes burst-292 at 26.9M (evals: spec 291ema-heropick2, 269's EMA, spec 269ema-heropick2, the soup).
+
+`fgself-292` at 9.0M (19:38): healthy (3,500 steps/s, RAM 10 GB available, disk 68 GB free); against 291 over updates 101-1,090: grad_norm 0.182 vs 0.166, kl 0.00075 vs 0.00078, clipfrac 0.0069 vs 0.0068, **value loss 0.00107 vs 0.00061** (λ 0.98's targets); vs AI 0.918; h2h vs 291's EMA 0.449 (69; the laptop's games without the rule, early). Burst-292 at 26.9M (~21:05).
