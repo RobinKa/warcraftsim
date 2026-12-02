@@ -3365,3 +3365,5 @@ burst-levers interim 2 (14:46, 1,538 games; specs' own h2h scores): **hero rule 
 `fgself-293` started clean (updates 1-60 finite; grad_norm 0.14, kl 0.0004, value loss 0.0005-0.0006 as 291's). Fork-check clean; background budget makes burst-293 at 26.9M (evals: spec 291ema-heropick2, 269's EMA, spec 269ema-heropick2, the soup).
 
 `fgself-293` at 8.8M (22:49): healthy (3,100 steps/s, RAM 9 GB available, value loss 0.00065 as 291's); vs AI 0.867 (undead 0.74); h2h vs 291's EMA 0.512 (40, the laptop's games without the rule). Disk 63 GB free (76 at 11:20: bursts and runs ~1.1 GB/h today; archive old runs to the box below ~45 GB).
+
+`fgself-293` at 18.5M (23:37): healthy (3,600 steps/s, RAM 9 GB available, disk 62 GB, value loss 0.00059); vs AI 0.885 (undead 0.79); **h2h vs 291's EMA 0.596 (83; thirds 0.46/0.68/0.64; the laptop's games, both without the rule)**, leaning up. Burst-293 at 26.9M (~00:15).
