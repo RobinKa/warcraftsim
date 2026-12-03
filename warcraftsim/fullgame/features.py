@@ -1931,6 +1931,11 @@ class View:
         # the hero rule (policyspec.py: a policy spec's hero_picks, selfplay --hero-picks): the order classes allowed while
         # the player has no hero yet (False at every hero class but the table's first hero, policyspec.hero_mask); None: no rule
         self.hero_pick: np.ndarray | None = None
+        # the build rule (policyspec.py: a policy spec's build_first): (the gate building's type id, the order classes
+        # allowed until the player starts one, policyspec.build_mask); None: no rule. build_first_at: the step its
+        # first row of the gate's type appeared (a frame placed or one there), from which on the rule is off for good
+        self.build_first: tuple[int, np.ndarray] | None = None
+        self.build_first_at: int | None = None
         self.forbid: tuple | None = None  # --z-forbid-mask: (the forbidden unit's train order class, its type code,
         # until this step, how many may live)
         # --z-build: the gold and lumber saved for the target's next item (its order class, its cost) that
@@ -2949,6 +2954,14 @@ class View:
             # (the hero rule, policyspec.py: before the player's first hero, trained, hired or on its way, only the
             # table's; this player's view alone)
             avail = self.hero_pick.copy() if avail is None else avail & self.hero_pick
+        bf = self.build_first
+        if bf is not None and self.build_first_at is None:  # (the build rule, policyspec.py: until the player has a row
+            # of the gate's type, a frame placed or more, the other production buildings' build orders masked; this
+            # player's view alone)
+            if bool(((rows[:, C_OWNER] == player) & (rows[:, C_TYPE] == bf[0])).any()):
+                self.build_first_at = t
+            else:
+                avail = bf[1].copy() if avail is None else avail & bf[1]
         if self.zmask is not None and t < self.zmask_until:  # (--z-enforce: only the target's items)
             avail = self.zmask.copy() if avail is None else avail & self.zmask
         if self.active_f < F_BASE and (not fast or self.active_f > A_LAST):  # (view_step's: zeroed there, unless the

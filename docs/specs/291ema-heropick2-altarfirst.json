@@ -1,0 +1,4 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "build_first": {"human": "halt"},
+ "note": "The base with its hero rule and the build rule for human: no barracks (nor arcane sanctum, workshop, gryphon aviary) before the altar is started (plateau-note-2026-12-03.md, 'First mining results': human altar before barracks +63/+59)"}

@@ -269,7 +269,7 @@ class _Game:
 
 
 def _play(monkeypatch, opp: dict, races=("human", "orc"), side: int = 0, train: bool = False, extra: dict | None = None,
-          kinds=("agent", "agent")):
+          kinds=("agent", "agent"), vocab: dict | None = None):
     _Bot.made = []
     monkeypatch.setattr(play, "BCAgent", _Bot)
     asked: list = []
@@ -278,8 +278,8 @@ def _play(monkeypatch, opp: dict, races=("human", "orc"), side: int = 0, train: 
            "chunk": 64, "max_steps": 10, "step_seconds": 0.5, "tie_break": 0.1, "tie_value": -0.5, "float_penalty": 0.5,
            "run_dir": ".", **(extra or {})}
     out: list = []
-    ep = selfplay.play_one(_Game(kinds), _obs(False), cfg, VOCAB, list(races), side, opp, infer, NS(put=out.append), 0,
-                           train=train)
+    ep = selfplay.play_one(_Game(kinds), _obs(False), cfg, vocab or VOCAB, list(races), side, opp, infer,
+                           NS(put=out.append), 0, train=train)
     return ep, _Bot.made, asked
 
 
@@ -531,3 +531,260 @@ def test_run_config_carries_the_runs_hero_rule(tmp_path):
     cfg, _ = evalworker.run_config(run, "h", 4, "0+0")
     assert cfg["hero_picks"] == policyspec.hero_picks("best-2026-12-02") and "undead" not in cfg["hero_picks"]
     assert policyspec.side_rule(cfg, {}, {0: "current", 1: "/p.pt"}, 0, train=False) is cfg["hero_picks"]
+
+
+# ---- the class bias ("classes") and the build rule ("build_first"), 2026-12-03 ------------------------------------
+
+# the real vocabulary of fgself-296 (291's EMA's line: --full-vocab, --macros 3), frozen as a fixture
+REAL = json.loads((ROOT / "tests" / "fixtures" / "vocab-fgself-296.json").read_text())
+# a vocabulary with build orders (at a point) beside trains and research
+BVOCAB = {"types": [code(c) for c in ("htow", "halt", "hpea", "hbar", "ogre", "oalt", "opeo", "obar")],
+          "current_orders": [], "upgrades": [],
+          "orders": [[code("halt"), fx.POINT], [code("hbar"), fx.POINT], [code("hars"), fx.POINT],
+                     [code("hhou"), fx.POINT], [code("htow"), fx.POINT], [code("hfoo"), fx.IMMEDIATE],
+                     [code("Rhde"), fx.IMMEDIATE], [code("obar"), fx.POINT], [code("oalt"), fx.POINT],
+                     [code("Hamg"), fx.IMMEDIATE]]}
+B_HALT, B_HBAR, B_HARS, B_HHOU, B_HTOW, B_HFOO, B_RHDE, B_OBAR, B_OALT, B_HAMG = range(1, 11)
+
+
+def _cls(vocab: dict, c: str, kinds=(fx.IMMEDIATE, fx.POINT)) -> list[int]:
+    return [i for i, (o, k) in enumerate(vocab["orders"], start=1) if o == code(c) and k in kinds]
+
+
+def _rawcode(vocab: dict, i: int) -> str:
+    return int(vocab["orders"][i - 1][0]).to_bytes(4, "big").decode("latin-1")
+
+
+def test_class_table_forms():
+    assert policyspec.class_table({"Rhde": 2.0, "Rhri": 0}) == {r: {"Rhde": 2.0} for r in policyspec.RACES}  # (flat)
+    assert policyspec.class_table({"human": {"Rhde": 2, "Rhri": -1.5}, "orc": {}}) == {"human": {"Rhde": 2.0,
+                                                                                                 "Rhri": -1.5}}
+    assert policyspec.class_table(None) is None and policyspec.class_table({}) is None
+    assert policyspec.class_table({"Rhde": 0}) is None
+    for bad in ({"human": {"Rhde": 2.0}, "Rhri": 1.0}, {"Rhd": 1.0}, {"human": {"Rhde x": 1}}, {"Rhde": 99.0},
+                {"Rhde": float("nan")}, {"Rhde": "a"}, {"human": 2.0}, [1], "Rhde"):
+        with pytest.raises(ValueError):
+            policyspec.class_table(bad)
+
+
+def test_build_table_forms():
+    assert policyspec.build_table({"human": "halt", "orc": "obar"}) == {"human": "halt", "orc": "obar"}
+    assert policyspec.build_table(None) is None and policyspec.build_table({}) is None
+    for bad in ({"elves": "eate"}, {"human": "obar"}, {"human": "Hamg"}, {"human": 1}, {"human": "hal"}, ["halt"], "halt"):
+        with pytest.raises(ValueError):
+            policyspec.build_table(bad)
+    assert policyspec.build_masked("human", "halt") == ("hbar", "hars", "harm", "hgra")
+    assert policyspec.build_masked("orc", "obar") == ("oalt", "osld", "obea", "otto")  # (barracks first: the altar too)
+    assert policyspec.build_masked("human", "hlum") == policyspec.PRODUCTION["human"]  # (a gate of another kind: all)
+    assert policyspec.build_mask(BVOCAB, "human", None) is None
+    assert policyspec.build_mask(BVOCAB, "undead", "uaod") is None  # (none of undead's buildings in it: no mask)
+
+
+def test_load_a_spec_with_classes_and_a_build_rule(tmp_path):
+    ck = _ckpts(tmp_path)
+    s = policyspec.load(_write(tmp_path / "specs" / "x.json", {"base": ck["human"], "classes": {"human": {"Rhde": 2.0}},
+                                                               "build_first": {"human": "halt"}}))
+    assert s["classes"] == {"human": {"Rhde": 2.0}} and s["build_first"] == {"human": "halt"}
+    assert policyspec.side_classes(s, "human") == {"Rhde": 2.0} and policyspec.side_classes(s, "orc") is None
+    assert policyspec.side_build(s, "human") == "halt" and policyspec.side_build(s, "orc") is None
+    old = policyspec.load(_write(tmp_path / "specs" / "old.json", {"base": ck["human"], "bias": {"tier": 1.0}}))
+    assert old["classes"] is None and old["build_first"] is None  # (absent: neither)
+    assert policyspec.side_classes(old, "human") is None and policyspec.side_build(old, "human") is None
+    for k, bad in enumerate(({"classes": {"Rhde": 50}}, {"classes": {"human": {"R": 1}}}, {"build_first": {"human": "obar"}},
+                             {"build_first": "halt"}, {"classes": {"Rhde": 1.0}, "build": {"human": "halt"}})):
+        with pytest.raises(ValueError):
+            policyspec.load(_write(tmp_path / f"bad{k}.json", {"base": ck["human"], **bad}))
+
+
+def test_codes_and_production_in_the_real_vocabulary():
+    assert X.code_classes(REAL, "Rhde") == [216] == _cls(REAL, "Rhde")  # (Defend: immediate, at the barracks)
+    assert X.code_classes(REAL, "hbar") == [87] == _cls(REAL, "hbar", (fx.POINT,))  # (a build at a point)
+    assert X.code_classes(REAL, "Hamg") == [78]  # (the altar's train; not its unit-target revival form)
+    assert X.code_classes(REAL, "Nalc") == [] and X.code_classes(REAL, "ugol") == []  # (unit-target forms only)
+    for race, codes in policyspec.PRODUCTION.items():
+        for c in codes:
+            assert policyspec.build_classes(REAL, c) == _cls(REAL, c, (fx.POINT,)) != [], c
+        gate = codes[1]  # (the altar)
+        m = policyspec.build_mask(REAL, race, gate)
+        assert m.dtype == bool and m.shape == (len(REAL["orders"]) + 1,)
+        assert {i for i in range(len(m)) if not m[i]} == {k for c in codes if c != gate for k in _cls(REAL, c, (fx.POINT,))}
+    m = policyspec.build_mask(REAL, "human", "halt")
+    assert [_rawcode(REAL, i) for i in range(1, len(m)) if not m[i]] == ["hbar", "hars", "hgra", "harm"]  # (87, 114, 126, 153)
+    for c in ("halt", "htow", "hhou", "hlum", "hbla", "hwtw", "hvlt", "hkee", "Rhde", "hfoo", "Hamg"):
+        assert all(m[k] for k in _cls(REAL, c)), c  # (the halls, farms, towers, research buildings, the shop: as they are)
+    sp = {"name": "x", "base": __file__, "router": None, "hero_picks": policyspec.hero_picks("best-2026-12-02"),
+          "classes": policyspec.class_table({"human": {"Rhde": 2.0, "Nalc": 1.0, "Zzzz": 1.0}}),
+          "build_first": policyspec.build_table({"human": "halt", "orc": "otrb", "undead": "ugol"})}
+    assert policyspec.problems(sp, REAL) == [
+        "x: class Nalc: no immediate or point order class in the vocabulary",
+        "x: class Zzzz: no immediate or point order class in the vocabulary",
+        "x: build_first undead ugol: no build order class in the vocabulary"]  # (orc's burrow first: fine, all five off)
+
+
+def test_production_follows_the_tech_tree():
+    """PRODUCTION is what trains units or heroes in the game's data (techtree "Trains": a maker of a unit that is no
+    upgrade of it), less the halls."""
+    from warcraftsim.fullgame import techtree
+    try:
+        t = techtree.tree()
+    except Exception as e:  # noqa: BLE001 (no game archives or StormLib here)
+        pytest.skip(f"no game data: {type(e).__name__}: {e}")
+    halls = {c for v in techtree.TIERS.values() for c in v}
+    trains: dict[str, set] = {}
+    for item, makers in t.makers.items():
+        for m in makers:
+            if item[0] != "R" and item not in t.upgrades.get(m, ()):
+                trains.setdefault(m, set()).add(item)
+    for race, letter in policyspec.RACE_LETTER.items():
+        assert {b for b in trains if b[0] == letter and b not in halls} == set(policyspec.PRODUCTION[race]), race
+
+
+def test_the_example_specs_fit_the_real_vocabulary(tmp_path):
+    base = tmp_path / "runs" / "fgself-291" / "averaged" / "ema-0000000026968463.pt"
+    base.parent.mkdir(parents=True)
+    base.write_bytes(b"x")
+    table = policyspec.hero_picks("best-2026-12-02")
+    d = policyspec.load(ROOT / "docs" / "specs" / "291ema-heropick2-defend.json", root=tmp_path)
+    assert d["base"] == str(base) and d["hero_picks"] == table and d["bias"] is None and d["build_first"] is None
+    assert d["classes"] == {"human": {"Rhde": 2.0}} and policyspec.problems(d, REAL) == []
+    pair = policyspec.bias_pair(REAL, d["bias"], policyspec.side_classes(d, "human"))
+    assert all(b[216] == 2.0 and np.count_nonzero(b) == 1 for b in pair)
+    assert policyspec.bias_pair(REAL, d["bias"], policyspec.side_classes(d, "orc")) is None  # (human's alone)
+    a = policyspec.load(ROOT / "docs" / "specs" / "291ema-heropick2-altarfirst.json", root=tmp_path)
+    assert a["base"] == str(base) and a["hero_picks"] == table and a["bias"] is None and a["classes"] is None
+    assert a["build_first"] == {"human": "halt"} and policyspec.problems(a, REAL) == []
+    assert policyspec.bias_pair(REAL, a["bias"], policyspec.side_classes(a, "human")) is None
+
+
+def test_bias_pair_adds_the_class_bias():
+    groups = X.class_groups(REAL)
+    old = (X.class_bias(groups, {"research": 1.0}, X.altar_hero_classes(REAL)), X.class_bias(groups, {"research": 1.0}))
+    for got in (policyspec.bias_pair(REAL, {"research": 1.0}), policyspec.bias_pair(REAL, {"research": 1.0}, None)):
+        assert all(np.array_equal(a, b) and a.dtype == b.dtype for a, b in zip(got, old))  # (no classes: as before)
+    assert policyspec.bias_pair(REAL, None, None) is None and policyspec.bias_pair(REAL, {}, {}) is None
+    rhde, rhri, hamg = 216, 291, 78
+    for b in policyspec.bias_pair(REAL, None, {"Rhde": 2.0}):
+        assert b.dtype == np.float32 and b[rhde] == 2.0 and np.count_nonzero(b) == 1
+    both = policyspec.bias_pair(REAL, {"research": 1.0, "hero": 0.5}, {"Rhde": 2.0, "Hamg": 1.5})
+    assert both[0][rhde] == both[1][rhde] == 3.0 and both[0][rhri] == both[1][rhri] == 1.0  # (added to the group's)
+    # the altar hero: the group's bias only once the side has a hero, a class named here from the start
+    assert both[0][hamg] == 1.5 and both[1][hamg] == 2.0
+    dead = X.step_bias(both, False, [code("Hamg")], X.hero_classes(REAL))
+    assert dead[hamg] == 0 and dead[rhde] == 3.0  # (a dead Archmage's revival: unbiased, explore.step_bias)
+    # the same path as the group bias: the available class's number AT + its bias, decoded as the bias
+    av = np.ones(len(REAL["orders"]) + 1, np.float32)
+    X.encode(av, both[1])
+    assert av[rhde] == X.AT + 3.0 and av[0] == 1.0
+    assert X.decode(torch.from_numpy(av)[None])[0, rhde].item() == pytest.approx(3.0)
+
+
+def _brows(*extra) -> np.ndarray:
+    return np.stack([_unit(1, 0, fx.STRUCTURE, "htow"), _unit(3, 0, fx.WORKER, "hpea"),
+                     _unit(11, 1, fx.STRUCTURE, "htow"), _unit(13, 1, fx.WORKER, "hpea"), *extra])
+
+
+def test_the_build_rule_until_the_gate_is_started(view_path):
+    costs = np.zeros((len(BVOCAB["orders"]) + 1, 3), np.int64)
+    costs[1:] = (100, 50, 0)
+    enc = fx.Encoder(BVOCAB, costs)
+    mask = policyspec.build_mask(BVOCAB, "human", "halt")
+    assert [i for i in range(len(mask)) if not mask[i]] == [B_HBAR, B_HARS]
+    ruled, plain = enc.view(0, 1.0, [0, 0]), enc.view(0, 1.0, [0, 0])
+    ruled.build_first = (code("halt"), mask)
+    steps = [(_brows(), False),  # (no altar, a worker perhaps on its way: masked)
+             (_brows(_unit(12, 1, fx.STRUCTURE, "halt")), False),  # (the other player's altar: still masked)
+             (_brows(_unit(5, 0, fx.STRUCTURE | fx.CONSTRUCTING, "halt")), True),  # (its own frame placed: lifted)
+             (_brows(), True)]  # (the frame cancelled, or the altar destroyed: lifted for good)
+    for t, (rows, lifted) in enumerate(steps):
+        a = ruled.step(rows, ME, NO_EVENTS, t)["avail"]
+        b = plain.step(rows, ME, NO_EVENTS, t)["avail"]
+        assert b.all()
+        if lifted:
+            assert np.array_equal(a, b)
+        else:  # (the altar, farms, halls, trains, research, another race's buildings: as they are)
+            assert [i for i in range(len(a)) if not a[i]] == [B_HBAR, B_HARS]
+    assert ruled.build_first_at == 2 and plain.build_first_at is None and plain.build_first is None
+
+
+def test_the_build_rule_with_the_hero_rule_and_without_the_cost_mask(view_path):
+    enc = fx.Encoder(BVOCAB)
+    v = enc.view(0, 1.0, [0, 0])
+    assert v.step(_brows(), ME, NO_EVENTS, 0)["avail"] is None  # (no rule, no costs: no mask, as before)
+    v.build_first = (code("halt"), policyspec.build_mask(BVOCAB, "human", "halt"))
+    got = v.step(_brows(), ME, NO_EVENTS, 1)["avail"]
+    assert np.array_equal(got, v.build_first[1]) and got is not v.build_first[1]
+    assert v.step(_brows(_unit(5, 0, fx.STRUCTURE, "halt")), ME, NO_EVENTS, 2)["avail"] is None
+    # both rules: their masks together, each lifted by its own condition
+    costs = np.zeros((len(BVOCAB["orders"]) + 1, 3), np.int64)
+    w = fx.Encoder(BVOCAB, costs).view(0, 1.0, [0, 0])
+    w.build_first = (code("halt"), policyspec.build_mask(BVOCAB, "human", "halt"))
+    w.hero_pick = np.ones(len(BVOCAB["orders"]) + 1, bool)
+    w.hero_pick[B_HAMG] = False
+    a = w.step(_brows(), ME, NO_EVENTS, 0)["avail"]
+    assert [i for i in range(len(a)) if not a[i]] == [B_HBAR, B_HARS, B_HAMG]
+    a = w.step(_brows(_unit(5, 0, fx.STRUCTURE | fx.CONSTRUCTING, "halt")), ME, NO_EVENTS, 1)["avail"]
+    assert [i for i in range(len(a)) if not a[i]] == [B_HAMG]
+
+
+def test_the_class_bias_and_the_build_rule_on_the_specs_side_alone(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "specs" / "rules.json", {"base": ck["human"], "classes": {"human": {"Rhde": 2.0}},
+                                                       "build_first": {"human": "halt"}}))
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("human", "human"), vocab=BVOCAB)
+    sts = dict(asked)
+    assert "explore" not in sts["current"]  # (the current policy's side: no bias)
+    b = sts[ck["human"]]["explore"]
+    assert b[B_RHDE] == pytest.approx(2.0) and np.count_nonzero(b) == 1
+    assert getattr(bots[0].view, "build_first", None) is None  # (the other side: no rule)
+    assert bots[1].view.build_first[0] == code("halt")
+    assert np.array_equal(bots[1].view.build_first[1], policyspec.build_mask(BVOCAB, "human", "halt"))
+    assert ep["build_first"] == {"1": "halt"} and ep["build_first_at"] == {"1": None}
+    # the spec's side of another race: neither (both by own race)
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("human", "orc"), vocab=BVOCAB)
+    assert all("explore" not in st for _, st in asked) and getattr(bots[1].view, "build_first", None) is None
+    assert "build_first" not in ep and "build_first_at" not in ep
+    # the spec as the current policy against the AI: its side
+    ep, bots, asked = _play(monkeypatch, {"name": "script:ai-insane (real)", "kind": "ai"}, ("human", "orc"),
+                            extra={"current_spec": p}, kinds=("agent", "ai"), vocab=BVOCAB)
+    assert [k for k, _ in asked] == [ck["human"]] and asked[0][1]["explore"][B_RHDE] == pytest.approx(2.0)
+    assert bots[0].view.build_first[0] == code("halt") and ep["build_first"] == {"0": "halt"}
+    # a flat class bias: every race's side of the spec (here its orc side, 1)
+    q = str(_write(tmp_path / "specs" / "flat.json", {"base": ck["human"], "classes": {"Rhde": 1.0}}))
+    _, _, asked = _play(monkeypatch, _vs(q), ("human", "orc"), vocab=BVOCAB)
+    assert "explore" not in dict(asked)["current"]
+    assert dict(asked)[ck["human"]]["explore"][B_RHDE] == pytest.approx(1.0)
+
+
+def test_a_spec_without_the_new_fields_plays_as_before(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "specs" / "plain.json", {"base": ck["human"], "hero_picks": {"human": "Hamg"}}))
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("human", "human"), vocab=BVOCAB)
+    assert all("explore" not in st for _, st in asked)
+    assert all(getattr(b.view, "build_first", None) is None for b in bots)
+    assert "build_first" not in ep and ep["hero_pick"] == {"1": "Hamg"}
+
+
+def test_the_worker_decodes_a_class_bias(tmp_path):
+    ck = _ckpts(tmp_path)
+    vocab = _write(tmp_path / "vocab.json", BVOCAB)
+    cls = str(_write(tmp_path / "specs" / "cls.json", {"base": ck["human"], "classes": {"human": {"Rhde": 1.0}}}))
+    build = str(_write(tmp_path / "specs" / "build.json", {"base": ck["human"], "build_first": {"human": "halt"}}))
+    cfg = {"vocab": str(vocab), "eval_checkpoints": [build], "current_spec": ""}
+    assert evalworker.spec_check(cfg, {}) is False  # (a build rule alone: a mask in the view, no bias to decode)
+    assert evalworker.spec_check({**cfg, "current_spec": cls}, {}) is True
+    bad = str(_write(tmp_path / "specs" / "badcls.json", {"base": ck["human"], "classes": {"Zzzz": 1.0}}))
+    with pytest.raises(SystemExit, match="Zzzz"):
+        evalworker.spec_check({**cfg, "eval_checkpoints": [bad]}, {})
+    nob = str(_write(tmp_path / "specs" / "nob.json", {"base": ck["human"], "build_first": {"undead": "unpl"}}))
+    with pytest.raises(SystemExit, match="unpl"):
+        evalworker.spec_check({**cfg, "eval_checkpoints": [nob]}, {})
+    bp = _script("burst_prep")
+    assert bp.spec_check([cls, build, ck["orc"]], BVOCAB) == []
+    assert bp.spec_check([nob], BVOCAB) == ["nob: build_first undead unpl: no build order class in the vocabulary"]
+
+
+def test_play_one_sets_the_build_rule_and_the_class_bias():
+    body = SRC[SRC.index("def play_one("):SRC.index("def film_game(")]
+    at = body.index("bots[s].view.build_first = (")
+    assert body.index("hero_pick[s] = code") < at < body.index("zs: dict[int, dict] = {}")
+    assert 'policyspec.bias_pair(vocab, sp["bias"], policyspec.side_classes(sp, races[s]))' in body

@@ -1,0 +1,4 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "classes": {"human": {"Rhde": 2.0}},
+ "note": "The base with its hero rule and a fixed +2 logit on human's Defend research (Rhde, at the barracks) at play time: the class-bias probe of plateau-note-2026-12-03.md ('First mining results': human research before minute 6, mostly Defend, +143/+164 in games past 10 min; the research group bias, P4, raised research overall, not Defend's timing)"}

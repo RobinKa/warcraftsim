@@ -27,8 +27,9 @@ by 2 SE in a race, else no training).
         --probe-drills human:S0,human:S1,orc:S0,orc:S1,nightelf:S0,nightelf:S1
 
 Policy specs (fullgame/policyspec.py: a .json in place of a checkpoint, by convention under runs/fullgame/specs/): an
-EVAL, or CURRENT, may be a spec, a checkpoint with a hero rule, a race router (a network by race), a fixed bias. Each is
-checked here (its checkpoints there, its heroes in SOURCE_RUN's vocabulary); a spec as CURRENT copies its base (a router:
+EVAL, or CURRENT, may be a spec, a checkpoint with a hero rule, a race router (a network by race), a fixed bias (by
+group or by order class), a build rule. Each is checked here (its checkpoints there, its heroes, class-bias codes and
+build rule's buildings in SOURCE_RUN's vocabulary); a spec as CURRENT copies its base (a router:
 its human network) as the burst's checkpoint, which only starts the worker, and run.json's current_spec makes the
 current policy's sides play the spec. Its ratings name: "spec avg <the file's stem>".
 
@@ -85,8 +86,8 @@ def drill_check(spec: str, config: dict, states: Path) -> list[str]:
 
 
 def spec_check(policies: list[str], vocab: dict) -> list[str]:
-    """The policy specs among the burst's policies (policyspec.is_spec): each parsed, its checkpoints there, its heroes in
-    the vocabulary -> the problems (none: [])."""
+    """The policy specs among the burst's policies (policyspec.is_spec): each parsed, its checkpoints there, its heroes,
+    class-bias codes and build rule's buildings in the vocabulary (policyspec.problems) -> the problems (none: [])."""
     from warcraftsim.fullgame import policyspec
     out = []
     for p in policies:

@@ -230,8 +230,8 @@ class Rows:
 
 def spec_check(cfg: dict, keys: dict) -> bool:
     """The policy specs among the burst's policies (policyspec.py: an evaluation policy, the current one) loaded, their
-    checkpoints and heroes checked here (SystemExit: the problems) -> whether one has a bias (the inference must then
-    decode the rows' bias)."""
+    checkpoints, heroes, class-bias codes and build rule's buildings checked here (SystemExit: the problems) -> whether
+    one has a bias, by group or by class (the inference must then decode the rows' bias)."""
     from . import policyspec
     specs = [p for p in [*cfg["eval_checkpoints"], cfg.get("current_spec"), cfg.get("probe_vs")] if policyspec.is_spec(p)]
     if not specs:
@@ -244,11 +244,13 @@ def spec_check(cfg: dict, keys: dict) -> bool:
         except ValueError as e:
             raise SystemExit(f"policy spec {keys.get(p, p)}: {e}")
         bad += policyspec.problems(sp, vocab)
-        bias = bias or bool(sp.get("bias"))
+        bias = bias or bool(sp.get("bias")) or bool(sp.get("classes"))
         print(f"policy spec {sp['name']}: " + (f"base {policyspec.rel(sp['base'])}" if sp["base"] else
               "router " + ", ".join(f"{r} {policyspec.rel(n)}" for r, n in sp["router"].items()))
               + (f"; hero picks {sp['hero_picks']}" if sp["hero_picks"] else "")
-              + (f"; bias {sp['bias']}" if sp["bias"] else ""), flush=True)
+              + (f"; bias {sp['bias']}" if sp["bias"] else "")
+              + (f"; classes {sp['classes']}" if sp.get("classes") else "")
+              + (f"; build first {sp['build_first']}" if sp.get("build_first") else ""), flush=True)
     if bad:
         raise SystemExit("policy specs: " + "; ".join(bad))
     return bias

@@ -21,6 +21,25 @@ A JSON file, by convention under runs/fullgame/specs/ (its head-to-head games' t
   (explore.encode in the rows' avail numbers, decoded by an Inference(explore=True): the evaluation worker makes one when
   a spec has a bias; the altar heroes' trains unbiased before the side's first hero, a dead hero's revival unbiased,
   explore.step_bias). Never the other side's.
+* "classes" (2026-12-03; plateau-note-2026-12-03.md, "First mining results"): {rawcode: logit}, or per own race {race:
+  {rawcode: logit}} (a race left out: none), a fixed bias on single order classes, e.g. {"human": {"Rhde": 2.0}} (the
+  footman's Defend research at the barracks). A code's classes are its orders given as an immediate order (a unit's
+  train, a research, a hall's next tier) or at a point (a worker's build): explore.code_classes, as explore.TABLE's codes
+  resolve; never its unit-target forms (a tavern hire, an item's buy). Added to "bias"'s group vector, the same path
+  (bias_pair, explore.encode / decode, Inference(explore=True)), on the side all game from its first step (the altar
+  heroes' trains too: unlike the hero group's bias, a class named here is meant; a dead hero's revival unbiased, as
+  explore.step_bias leaves it). A code with no such class in the run's vocabulary: a problem (problems).
+* "build_first" (the build rule, 2026-12-03): per own race a building's code, e.g. {"human": "halt"} (no barracks before
+  the altar). On its side, until a building of that type of the side's own is started (its row among the side's: a frame
+  placed, building, done, or since destroyed; a worker on its way to build it is no start), the build orders (the point
+  classes, explore.code_classes) of the race's other PRODUCTION buildings are masked; from the first step it is started
+  on, for the rest of the game, none (View.build_first, lifted once at View.build_first_at). PRODUCTION: what trains
+  units or heroes in the game's data (techtree "Trains"; not the halls, the farms, the towers, the research buildings,
+  the shops): human hbar halt hars harm hgra, orc obar oalt osld obea otto, undead usep uaod utod uslh ubon, night elf
+  eaom eate eaoe eaow edos. So {"human": "halt"} masks the build classes of hbar, hars, harm and hgra (the halls, farms,
+  towers, lumber mill, blacksmith and arcane vault stay as they are). In features.View.step, the side's own view, as the
+  hero rule; never the other side's. A code that is no building of that race (by its first letter) fails to load; one
+  with no build class in the vocabulary is a problem.
 * "note": free text (ignored).
 
 selfplay --hero-picks PRESET_OR_JSON: the hero rule alone on every agent side of the training games (the learner's
@@ -51,7 +70,16 @@ PRESETS = {"best-2026-12-01": {
 # table came from the weakest residuals; best-2026-12-02 leaves undead free)
 PRESETS["best-2026-12-02"] = {k: v for k, v in PRESETS["best-2026-12-01"].items() if k != "undead"}
 ALTAR_RACE = {"H": "human", "O": "orc", "U": "undead", "E": "nightelf"}  # (an altar hero's code's first letter)
-KEYS = ("base", "router", "hero_picks", "bias", "note")
+RACE_LETTER = {"human": "h", "orc": "o", "undead": "u", "nightelf": "e"}  # (a race's own units' and buildings' codes)
+# the build rule's production buildings per race: what trains units or heroes (the game's data, techtree.tree()'s
+# "Trains" makers: the barracks, the altar and the tech buildings that train), less the halls (they train workers) and
+# the towers (they upgrade); the farms, research buildings and shops train nothing
+PRODUCTION = {"human": ("hbar", "halt", "hars", "harm", "hgra"),
+              "orc": ("obar", "oalt", "osld", "obea", "otto"),
+              "undead": ("usep", "uaod", "utod", "uslh", "ubon"),
+              "nightelf": ("eaom", "eate", "eaoe", "eaow", "edos")}
+KEYS = ("base", "router", "hero_picks", "bias", "classes", "build_first", "note")
+CODE = re.compile(r"[A-Za-z0-9]{4}")  # (a rawcode)
 STEM = re.compile(r"[\w.-]+")  # (the ratings' name: "spec avg <stem>", dashboard.ratings._SPEC)
 _CACHE: dict[str, dict] = {}
 
@@ -113,11 +141,74 @@ def pick(table: dict | None, race: str, opp: str) -> str | None:
     return ((table or {}).get(race) or {}).get(opp)
 
 
+def class_table(value, where: str = "classes") -> dict[str, dict[str, float]] | None:
+    """A spec's "classes": {rawcode: logit} (every race the same) or {own race: {rawcode: logit}} -> {race: {code: logit}}
+    (logits of 0 left out; empty: None). Raises ValueError on a key that is neither a race nor a rawcode, the two forms
+    mixed, a logit that is not finite or past +-explore.LIMIT."""
+    from .explore import LIMIT
+    if value is None or value == {}:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: {{code: logit}} or {{own race: {{code: logit}}}}, not {type(value).__name__}")
+    races = [k for k in value if k in RACES]
+    if races and len(races) != len(value):
+        raise ValueError(f"{where}: races and codes mixed ({sorted(value)}): one form or the other")
+    per = value if races else {r: value for r in RACES}
+    out: dict[str, dict[str, float]] = {}
+    for race, b in per.items():
+        if not isinstance(b, dict):
+            raise ValueError(f"{where} {race}: {{code: logit}}")
+        got = {}
+        for c, v in b.items():
+            if not isinstance(c, str) or not CODE.fullmatch(c):
+                raise ValueError(f"{where}: {c!r} is no rawcode (4 letters or digits, e.g. Rhde) nor a race")
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"{where} {c}: the logit is a number, not {v!r}") from None
+            if not (math.isfinite(v) and abs(v) <= LIMIT):
+                raise ValueError(f"{where} {c}: a logit within +-{LIMIT:g}")
+            if v:
+                got[c] = v
+        if got:
+            out[race] = got
+    return out or None
+
+
+def build_table(value, where: str = "build_first") -> dict[str, str] | None:
+    """A spec's "build_first": {own race: a building's rawcode} -> the same (empty: None). Raises ValueError on an unknown
+    race or a code that is not one of that race's (its first letter, RACE_LETTER)."""
+    if value is None or value == {}:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: {{own race: building code}}, not {type(value).__name__}")
+    out = {}
+    for race, c in value.items():
+        if race not in RACES:
+            raise ValueError(f"{where}: unknown race {race!r} (one of {', '.join(RACES)})")
+        if not isinstance(c, str) or not CODE.fullmatch(c) or c[0] != RACE_LETTER[race]:
+            raise ValueError(f"{where} {race}: {c!r} is no {race} building's code (e.g. "
+                             f"{PRODUCTION[race][1]})")
+        out[race] = c
+    return out or None
+
+
+def side_classes(spec: dict, race: str) -> dict[str, float] | None:
+    """A spec's class bias for a side of race `race` ({code: logit}; None: none)."""
+    return (spec.get("classes") or {}).get(race)
+
+
+def side_build(spec: dict, race: str) -> str | None:
+    """A spec's build rule's building for a side of race `race` (None: no rule)."""
+    return (spec.get("build_first") or {}).get(race)
+
+
 def load(path, root: Path | None = None) -> dict:
     """A spec file (`path` as given: relative to the working directory) -> {"path", "name" (its stem), "base" or
     "router" (its checkpoints' paths resolved against `root`, default the repository), "hero_picks" (hero_picks' table or
-    None), "bias" ({group: logit} or None)}. Raises ValueError on a spec that does not parse or fit (whether the
-    checkpoints are there: problems)."""
+    None), "bias" ({group: logit} or None), "classes" (class_table's {race: {code: logit}} or None), "build_first"
+    ({race: building code} or None)}. Raises ValueError on a spec that does not parse or fit (whether the checkpoints
+    are there and its codes in the vocabulary: problems)."""
     from .explore import GROUPS, LIMIT
     root = Path(root) if root is not None else paths.REPO_ROOT
     p = Path(path)
@@ -135,7 +226,9 @@ def load(path, root: Path | None = None) -> dict:
     if ("base" in raw) == ("router" in raw):
         raise ValueError(f"{path}: \"base\" (a checkpoint) or \"router\" (a checkpoint by race), one of them")
     out = {"path": str(path), "name": p.stem, "base": None, "router": None,
-           "hero_picks": hero_picks(raw.get("hero_picks")), "bias": None}
+           "hero_picks": hero_picks(raw.get("hero_picks")), "bias": None,
+           "classes": class_table(raw.get("classes"), f"{path}: classes"),
+           "build_first": build_table(raw.get("build_first"), f"{path}: build_first")}
     if "base" in raw:
         if not isinstance(raw["base"], str) or not raw["base"]:
             raise ValueError(f"{path}: \"base\" is a checkpoint's path")
@@ -203,22 +296,79 @@ def pick_problems(table: dict | None, vocab: dict) -> list[str]:
     return [f"hero {c}: no order class in the vocabulary" for c in codes if hero_mask(vocab, c) is None]
 
 
-def problems(spec: dict, vocab: dict | None = None) -> list[str]:
-    """What keeps a loaded spec from playing here: its checkpoints missing, its heroes not in the vocabulary."""
-    out = [f"{spec['name']}: checkpoint {p} missing" for p in networks(spec) if not Path(p).is_file()]
-    if vocab is not None:
-        out += [f"{spec['name']}: {x}" for x in pick_problems(spec.get("hero_picks"), vocab)]
+def build_classes(vocab: dict, code: str) -> list[int]:
+    """A building's build order classes (at a point) in the vocabulary."""
+    from . import features as fx
+    oid = int.from_bytes(code.encode("latin-1"), "big")
+    return [i for i, (o, kind) in enumerate(vocab["orders"], start=1) if int(o) == oid and int(kind) == fx.POINT]
+
+
+def build_masked(race: str, code: str) -> tuple[str, ...]:
+    """The buildings the build rule masks for `race` until `code` is started: its other PRODUCTION buildings."""
+    return tuple(c for c in PRODUCTION.get(race, ()) if c != code)
+
+
+def build_mask(vocab: dict, race: str, code: str | None) -> np.ndarray | None:
+    """The build rule's mask over a vocabulary's order classes [len(vocab["orders"]) + 1] (bool): False at the build
+    classes of build_masked(race, code); None: no code, or none of them with a class in the vocabulary (nothing to mask)."""
+    if not code:
+        return None
+    off = [k for c in build_masked(race, code) for k in build_classes(vocab, c)]
+    if not off:
+        return None
+    out = np.ones(len(vocab["orders"]) + 1, bool)
+    out[off] = False
     return out
 
 
-def bias_pair(vocab: dict, bias: dict | None) -> tuple[np.ndarray, np.ndarray] | None:
+def class_problems(table: dict | None, vocab: dict) -> list[str]:
+    """The class bias's codes with no immediate or point class in the vocabulary (explore.code_classes): a bias on
+    nothing."""
+    from .explore import code_classes
+    codes = sorted({c for per in (table or {}).values() for c in per})
+    return [f"class {c}: no immediate or point order class in the vocabulary" for c in codes
+            if not code_classes(vocab, c)]
+
+
+def build_problems(table: dict | None, vocab: dict) -> list[str]:
+    """The build rule's buildings with no build class in the vocabulary (the side could never lift its rule), or with
+    nothing to mask."""
+    out = []
+    for race, c in sorted((table or {}).items()):
+        if not build_classes(vocab, c):
+            out.append(f"build_first {race} {c}: no build order class in the vocabulary")
+        elif build_mask(vocab, race, c) is None:
+            out.append(f"build_first {race} {c}: none of {', '.join(build_masked(race, c))} in the vocabulary")
+    return out
+
+
+def problems(spec: dict, vocab: dict | None = None) -> list[str]:
+    """What keeps a loaded spec from playing here: its checkpoints missing, its heroes, class-bias codes or build rule's
+    buildings not in the vocabulary."""
+    out = [f"{spec['name']}: checkpoint {p} missing" for p in networks(spec) if not Path(p).is_file()]
+    if vocab is not None:
+        out += [f"{spec['name']}: {x}" for x in pick_problems(spec.get("hero_picks"), vocab)
+                + class_problems(spec.get("classes"), vocab) + build_problems(spec.get("build_first"), vocab)]
+    return out
+
+
+def bias_pair(vocab: dict, bias: dict | None, classes: dict | None = None) -> tuple[np.ndarray, np.ndarray] | None:
     """A spec's fixed bias as play_one's explore pair (explore.step_bias): (before the side's first hero, the altar heroes'
-    trains left at 0; after); None without a bias."""
-    if not bias:
+    trains left at 0 in the group bias; after); `classes` (side_classes: the side's {code: logit}) added to both, the
+    altar heroes' too (explore.code_bias); None without either. Without `classes` the pair as before."""
+    if not bias and not classes:
         return None
     from . import explore as xplore
-    groups = xplore.class_groups(vocab)
-    return (xplore.class_bias(groups, bias, xplore.altar_hero_classes(vocab)), xplore.class_bias(groups, bias))
+    if bias:
+        groups = xplore.class_groups(vocab)
+        pair = (xplore.class_bias(groups, bias, xplore.altar_hero_classes(vocab)), xplore.class_bias(groups, bias))
+    else:
+        n = len(vocab["orders"]) + 1
+        pair = (np.zeros(n, np.float32), np.zeros(n, np.float32))
+    if not classes:
+        return pair
+    cb = xplore.code_bias(vocab, classes)
+    return pair[0] + cb, pair[1] + cb
 
 
 def teacher_weights(weights: dict, code: str | None, race: str) -> dict:

@@ -162,6 +162,27 @@ def class_bias(groups: np.ndarray, b: dict[str, float], off: np.ndarray | None =
     return out
 
 
+def code_classes(vocab: dict, code: str) -> list[int]:
+    """A rawcode's order classes in a vocabulary [1..]: the unit's, building's or research's orders given as an immediate
+    order (a train, a research, a hall's next tier) or at a point (a worker's build), as TABLE's own (code, kind) forms
+    resolve; its unit-target forms (a tavern hire, an item's buy on a shop, a haunted mine, an altar hero's revival form)
+    not. Empty: no such class (policyspec.class_problems)."""
+    oid = int.from_bytes(code.encode("latin-1"), "big")
+    return [i for i, (o, kind) in enumerate(vocab["orders"], start=1) if int(o) == oid and int(kind) in (IMM, POINT)]
+
+
+def code_bias(vocab: dict, b: dict[str, float]) -> np.ndarray:
+    """A fixed bias on single order classes (a policy spec's "classes": {rawcode: logit}) over the vocabulary's order
+    classes [C] (float32): each code's classes (code_classes) its logit, the rest 0; class 0 (no order) never. Added to
+    class_bias's vector (policyspec.bias_pair), it travels the same AT + bias path (encode, decode)."""
+    out = np.zeros(len(vocab["orders"]) + 1, np.float32)
+    for c, v in b.items():
+        ks = code_classes(vocab, c)
+        if ks:
+            out[ks] += np.float32(v)
+    return out
+
+
 def eligible(cfg: dict, opp: dict, train: bool, key: str | None, trained: bool, has_target: bool,
              branch: bool) -> bool:
     """Whether a game's learner side may draw a bias: --explore-bias on, a training game (`train`), the side played by

@@ -3026,6 +3026,15 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         if mask is not None:
             bots[s].view.hero_pick = mask
             hero_pick[s] = code
+    # the build rule (a spec's build_first): until the side starts the race's gate building, its other production
+    # buildings' build orders masked (View.build_first, that side's own view; policyspec.build_mask)
+    build_first: dict[int, str] = {}
+    for s, sp in specs.items():
+        code = policyspec.side_build(sp, races[s]) if s in bots else None
+        mask = policyspec.build_mask(vocab, races[s], code) if code else None
+        if mask is not None:
+            bots[s].view.build_first = (int.from_bytes(code.encode("latin-1"), "big"), mask)
+            build_first[s] = code
     # strategy conditioning (--z-pool): --z-share of the learner's trained sides play toward a strategy drawn for
     # their race (and their opponent's, when the pool has some): the global vector's strategy block, and a
     # reward for the items made by now, theirs against the strategy's (strategy.mismatch); none in evaluation
@@ -3272,8 +3281,10 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         groups = xplore.class_groups(vocab)
         explore[side] = (xplore.class_bias(groups, explore_b, xplore.altar_hero_classes(vocab)),
                          xplore.class_bias(groups, explore_b))
-    explore.update({s: pair for s, sp in specs.items() if (pair := policyspec.bias_pair(vocab, sp["bias"])) is not None})
-    # (a policy spec's fixed bias on its own sides: decoded by an Inference(explore=True), the evaluation worker's)
+    explore.update({s: pair for s, sp in specs.items()
+                    if (pair := policyspec.bias_pair(vocab, sp["bias"], policyspec.side_classes(sp, races[s]))) is not None})
+    # (a policy spec's fixed bias on its own sides, its group bias and its class bias for the side's race added:
+    # decoded by an Inference(explore=True), the evaluation worker's)
     explore_heroes = xplore.hero_classes(vocab) if explore else None  # (a dead hero's revival: unbiased, step_bias)
     values, scale = worker_valued(cfg["values"], cfg.get("worker_value", 1.0)), cfg["shaping_scale"]  # (--worker-value)
     shaping = opp.get("shaping", cfg["shaping"])  # (the potential goes back to 0 with the weight it was paid with)
@@ -3610,6 +3621,11 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         **({"spec": {str(s): {"name": sp["name"], "net": policyspec.rel(keys[s])} for s, sp in specs.items()}}
            if specs else {}),
         **({"hero_pick": {str(s): c for s, c in hero_pick.items()}} if hero_pick else {}),
+        # (the build rule's sides: the gate building, and the game second it was started at, None: never)
+        **({"build_first": {str(s): c for s, c in build_first.items()},
+            "build_first_at": {str(s): (None if (k := getattr(bots[s].view, "build_first_at", None)) is None
+                                        else round(k * cfg["step_seconds"], 1)) for s in build_first}}
+           if build_first else {}),
         **({"z_build": builders[side].log, "z_refusals": builders[side].why,
             "z_blocked": {c: dict(v) for c, v in builders[side].blocked.items()}} if side in builders else {}),
         **({"z_modes": trackers[side].report()} if side in trackers else {}),
