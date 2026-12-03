@@ -57,3 +57,33 @@ since: the first-hero rule.
   development) run as forks from the base, and each fork's rows feed the mining.
 * **Judge by race too.** Race drift is large, and a race-specific rule (as the hero rule is) can add where the pooled
   rating sees nothing.
+
+## First mining results (fgself-296, 4,644 sides from game starts, 21:55)
+
+`scripts/levers/firsts.py` gives the broad table. Its "never" and late bins are dominated by game length: a game won by
+minute 10 never reaches a second hero or a tier. `scripts/levers/firsts_check.py` keeps only games past the decision's
+window. In games of 10 minutes or more:
+
+| candidate | against the AI | against agents (self-play both sides, past/exploiter/fixed) |
+|---|---|---|
+| **human: first research before minute 6** (mostly Defend `Rhde`, 308; Long Rifles `Rhri`, 72) | **+143 ±26** (215) | **+164 ±35** (116) |
+| human: first research at 6-10 min | -25 ±20 | +1 ±22 |
+| human: first research at 10 min or later (or never) | -174 ±38 | -113 to -184 |
+| **human: altar before barracks** (games of 3 min or more) | +63 ±30 (235) | +59 ±31 (132) |
+| orc: barracks before altar | -76 ±46 | +58 ±34 (inconsistent) |
+| night elf, undead: the first building | level | level |
+
+**Reading.**
+
+* The human research signal is consistent across opponent kinds (~5 se each), but it may be partly state: a side that
+  can afford Defend by minute 6 is ahead.
+* Altar-first is smaller (~2 se each) and is the human counterpart of the hero rule's logic: the hero sooner.
+
+**Probes to build (as specs, burst-tested like the hero rule).**
+
+* A class-level bias, e.g. `{"classes": {"Rhde": 2.0}}` for human. The group bias (P4) raised research overall, not
+  Defend's timing.
+* A build-order rule for human: no barracks before the altar is started.
+
+**Mining to repeat** on the next forks' rows: undead tier timing (the broad table's strongest agent-game signal, -333
+for never) is confounded with length and needs the same window control.
