@@ -3375,3 +3375,5 @@ burst-levers interim 2 (14:46, 1,538 games; specs' own h2h scores): **hero rule 
 Waiters: key on a verified python PID, never two bursts at once (the 11:23 OOM).
 
 **2026-12-03 12:21 boot**: GPU unlocked, 350 W, no GPU Xid, 61 GB free, box and laptop up, `perf_event_paranoid=1`; dashboard, host stats and remote eval started. `fgself-293` (γ 0.9999) resumed from 21.66M at eb6210e (its Adam, EMA and the exploiter's Adam; the tracebacks in its log are last night's stop), box pointed.
+
+`fgself-293` stopped at 26.97M (12:51, budget): checkpoint, EMA 26969556 (the burst's current), `swa-17-27.pt`; **burst-293** from 12:51 (0.75 h): 293's EMA as current (with the rule: 13 of 13 non-undead current rows carry `hero_pick`, no tracebacks), its SWA, spec 291ema-heropick2 (the base), 269's EMA, spec 269ema-heropick2, the soup.
