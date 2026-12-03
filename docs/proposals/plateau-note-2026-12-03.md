@@ -1,0 +1,59 @@
+# What fgself-281 to 295 say about the plateau (2026-12-03)
+
+**The base.** 269's EMA (10 layers, d 192) has stood at ~1,915-1,925 pooled since 2026-11-28. Every fork from it trains
+27M steps (~2.5 h), then an evaluation burst (~750 games) judges it against the base. One change has lifted the base
+since: the first-hero rule.
+
+## The record
+
+| run | change | kind | pooled vs base | verdict |
+|---|---|---|---|---|
+| 281 | none (null fork) | control | level | (noise: ±20) |
+| 284 | feed-forward 1,536 | size | level | not kept |
+| 285 | d 384 | size | level | not kept |
+| 286 | 14 layers | size | level | not kept |
+| 287 | fortress drills (reverse curriculum) | curriculum | level | not kept |
+| 288 | game-long exploration bias | exploration | level | not kept |
+| 290 | belief head (privileged labels) | auxiliary loss | -30 | not kept |
+| hero rule at play time (burst-levers) | the first hero per matchup | rule (action space) | **+27, h2h 0.553** | **kept** |
+| race router (burst-levers) | best checkpoint per race | ensemble | -17 | not kept |
+| 291 | hero rule in training | rule | +10 (level with the rule at play time) | kept: the base |
+| 292 | GAE λ 0.98 | hyperparameter | h2h 0.438 | not kept |
+| 293 | γ 0.9999 | hyperparameter | level | not kept |
+| 294 | value-loss weight 1.0 | hyperparameter | level | not kept |
+| 295 | act-EMA half-life 1.75M | hyperparameter | -42 | not kept |
+
+## Reading
+
+1. **The training setup is not the bottleneck at 27M.** Size, curriculum, exploration, auxiliary losses and five
+   hyperparameters all land within the ±20-30 of a burst. A fork from a strong EMA moves the policy little in 27M (KL
+   per update ~0.0008, the EMA's distance ~0.004), and every change seen so far shifts it sideways, not up. Forks also
+   drift race by race: 288 and 290 gained ~+130 as undead and lost ~-180 as orc. The pooled rating averages those
+   drifts away.
+2. **The one gain was a choice made into a rule.** The first hero is sampled before anything happens, so its effect
+   could be measured from residuals across ~20,000 games: Far Seer +101, Tauren Chieftain -189, Blademaster -240. The
+   rule that forces the best one held in a direct probe (+27, h2h 0.553). It changes what the policy *can* do, not how
+   it learns.
+3. **The levers analysis's other predictions failed or are open.** The race router (a maximum over noisy cells) failed.
+   The research nudge (P4) is unresolved: its games researched *less*, so the spec bias's path is being checked before
+   P4 is read.
+
+## Next
+
+* **Mine more early choices.** Since 7a76f1f every episode row records, for both sides (`prod`, `opp_prod`):
+  * each type's first completion in game seconds (`first`);
+  * the first 16 completions in order (`order`).
+
+  A fork's ~1,000 self-play mirror games are a clean source: the same network on both sides, so an early choice that
+  differs between the sides is close to randomized. `scripts/levers/residuals.py` extends to them:
+
+  * the first building after the hall;
+  * the timing of the second hero, the first tier and the first research;
+  * whether the race's shop is built early;
+  * the first army unit type.
+
+  Each choice with a large residual becomes a rule, probed in a burst like the hero rule, then trained with.
+* **The forks keep running meanwhile.** The queue's remaining ideas (lr 4.5e-5, act-EMA 7M, the entropy bonus, hero
+  development) run as forks from the base, and each fork's rows feed the mining.
+* **Judge by race too.** Race drift is large, and a race-specific rule (as the hero rule is) can add where the pooled
+  rating sees nothing.
