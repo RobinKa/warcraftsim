@@ -3387,3 +3387,5 @@ Waiters: key on a verified python PID, never two bursts at once (the 11:23 OOM).
 `fgself-294` at 8.7M (14:33): healthy (3,370 steps/s, RAM 8 GB available, kernel clean); vs AI 0.915 (race-balanced 0.932); h2h vs 291's EMA 0.573 (48; the laptop's games without the rule). Disk 57 GB free -> **archiving runs <= fgself-280 to the box** (`scripts/archive_runs.py --upto 280 --go`, nice/ionice idle: 1,653 files, 32.3 GB, checksummed before they leave; 79 named or top-rated checkpoints stay; the box has 427 GB free).
 
 Archive done (14:33-~14:45): 1,653 files, 32.3 GB moved to the box and checked (list runs/archived-20261203-1433.txt); **disk 89 GB free**; fgself-294 unaffected (rows fresh).
+
+`fgself-294` at 17.8M (15:21): healthy (3,220 steps/s, RAM 8 GB available, disk 88 GB, kernel clean); vs AI 0.910 (orc 1.00, undead 0.85); h2h vs 291's EMA 0.556 (72; the laptop's games without the rule). Burst-294 at 26.9M (~16:10).
