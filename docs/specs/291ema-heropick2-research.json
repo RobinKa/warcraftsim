@@ -1,0 +1,4 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "bias": {"research": 1.0, "tech": 1.0},
+ "note": "P4 (rating-levers queue): the base with its hero rule and a fixed +1 logit on research and tech buildings at play time (288's randomized draws: research +13 ±9, tech +16 ±9 Elo per logit)"}
