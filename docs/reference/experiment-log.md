@@ -3383,3 +3383,5 @@ Waiters: key on a verified python PID, never two bursts at once (the 11:23 OOM).
 **`fgself-294`** (13:45, code d120b80): **291's EMA + `--vf-coef 1.0`** (T4; was 0.5), γ 0.9997, λ 0.95, the hero rule inherited; Adam from 291's EMA's .adam. Box pointed. Control: spec 291ema-heropick2, spec 269ema-heropick2, 269's EMA. Watch grad_norm (the value's larger pull on the trunk).
 
 `fgself-294` started clean: updates 61-158 grad_norm 0.204 vs 0.165 (291, 293; +23%, the value's larger pull, well short of HL-Gauss's x5), kl 0.00061, clipfrac 0.0060 (as 293's), value loss 0.00053 vs 0.00057 (a slightly closer fit). Fork-check clean; background budget makes burst-294 at 26.9M (~15:55).
+
+`fgself-294` at 8.7M (14:33): healthy (3,370 steps/s, RAM 8 GB available, kernel clean); vs AI 0.915 (race-balanced 0.932); h2h vs 291's EMA 0.573 (48; the laptop's games without the rule). Disk 57 GB free -> **archiving runs <= fgself-280 to the box** (`scripts/archive_runs.py --upto 280 --go`, nice/ionice idle: 1,653 files, 32.3 GB, checksummed before they leave; 79 named or top-rated checkpoints stay; the box has 427 GB free).
