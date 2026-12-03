@@ -3395,3 +3395,5 @@ Archive done (14:33-~14:45): 1,653 files, 32.3 GB moved to the box and checked (
 **`fgself-295`** (17:05, code 82b9ce1): **291's EMA + `--act-ema 1750000`** (T5; the games play an EMA with half the 3.5M half-life: less policy lag, less smoothing), vf-coef 0.5, γ 0.9997, λ 0.95, the hero rule inherited; Adam from 291's EMA's .adam. Box pointed. Burst-295 adds P4 (spec 291ema-heropick2-research).
 
 `fgself-295` started clean (updates 1-60 finite; act_ema/tau 0.00324 a update, the 1.75M half-life's; grad_norm 0.14, kl 0.0004). Fork-check clean; background budget makes burst-295 at 26.9M (evals: spec 291ema-heropick2, spec 291ema-heropick2-research (P4), spec 269ema-heropick2, 269's EMA).
+
+`fgself-295` at 9.4M (17:53): healthy (3,530 steps/s, RAM 9 GB available, disk 84 GB, kernel clean; ema_dist 0.0029, the shorter half-life's closer EMA); vs AI 0.915 (race-balanced 0.940); h2h vs 291's EMA 0.474 (58; without the rule). Burst-295 at 26.9M (~19:15).
