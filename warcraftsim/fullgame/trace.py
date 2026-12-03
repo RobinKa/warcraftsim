@@ -425,6 +425,9 @@ def _new_scan() -> _Scan:
     return _Scan(_native())
 
 
+ORDER_N = 16  # (Production's "order": the first completions kept in order)
+
+
 class Production:
     """What each player makes, loses and holds over a game, from the observations' events: units
     trained and buildings finished by type, research, kills and losses, food at one minute,
@@ -446,6 +449,12 @@ class Production:
         self.expansions: dict[int, list[float]] = {0: [], 1: []}  # each expansion's game second
         self.halls_home = {0: 0, 1: 0}  # more halls that are no expansion (at home, or at no mine)
         self.creeps = {0: 0, 1: 0}  # neutral units killed (creeping)
+        # (the episode row's "first" and "order": each unit type, building and research's first completion, in game
+        # seconds, and the first ORDER_N completions in order: the early decisions with their timing, so the rows can
+        # be mined for choices that decide games as the first hero did; scripts/levers, rating-levers 2026-12-01)
+        self.first: dict[int, dict[str, int]] = {0: {}, 1: {}}
+        self.order: dict[int, list[list]] = {0: [], 1: []}
+        self._t = 0.0  # (the step's game second)
         # what is under way now (the videos' "making now", making_now): a building -> [(kind, type or tech)] from the
         # events' starts to their ends (train 5-7, research 8-10, a tier 11-13), a frame -> its type (2-4)
         self.now: dict[int, list[tuple[str, int]]] = {}
@@ -471,6 +480,7 @@ class Production:
                 self.hired.add(i)
                 if self.steps > 1:  # (not one the map had at its start)
                     self.trained[o][rawcode(t)] += 1
+                    self._first(o, rawcode(t), self._t)
 
     def _scanned(self, ua, owners: bool):
         """_Scan.scan of a native unit table, or None (no library, another table: the numpy code)."""
@@ -481,9 +491,19 @@ class Production:
             self._scan = _Scan(_NATIVE)
         return self._scan.scan(ua, at, owners)
 
+    def _first(self, p: int, code: str, t: float) -> None:
+        """The first completion of `code` by player p (a unit trained or hired, a building finished or upgraded, a
+        research level done): its game second, and among the first ORDER_N in order."""
+        f = self.first[p]
+        if code not in f:
+            f[code] = round(t)
+            if len(self.order[p]) < ORDER_N:
+                self.order[p].append([code, round(t)])
+
     def step(self, obs) -> None:
         rawcode = (_FX or _features()).rawcode
         self.steps += 1
+        self._t = float(getattr(obs, "game_time", 0.0) or 0.0)
         for p in (0, 1):
             s = obs.players.get(p)
             if s is None:
@@ -523,10 +543,12 @@ class Production:
                 p = owner.get(e.a)
                 if p in (0, 1):
                     self.trained[p][rawcode(e.c)] += 1
+                    self._first(p, rawcode(e.c), self._t)
             elif k in (3, 12):  # a building finished (b=type), or upgraded (b=the new type)
                 p = owner.get(e.a)
                 if p in (0, 1):
                     self.built[p][rawcode(e.b)] += 1
+                    self._first(p, rawcode(e.b), self._t)
                     if k == 3 and (rawcode(e.b) in HALLS or rawcode(e.b) == "ugol"):  # (undead's: a haunted mine)
                         self._hall(p, e.a, obs)
             elif k == 9:  # research done: b=tech, c=level
@@ -534,6 +556,7 @@ class Production:
                 if p in (0, 1):
                     code = rawcode(e.b)
                     self.research[p][code] = max(self.research[p].get(code, 0), e.c)
+                    self._first(p, code, self._t)
             elif k == 1:  # a death: a=the unit, b=its killer
                 dead, killer = owner.get(e.a), owner.get(e.b)
                 if dead in (0, 1):
@@ -634,4 +657,5 @@ class Production:
                 "gold": s.gold_gathered - self.base.get(p, (0, 0))[0] if s else 0,
                 "lumber": s.lumber_gathered - self.base.get(p, (0, 0))[1] if s else 0,
                 "expansions": len(self.expansions[p]), **({"expansion_t": self.expansions[p][0]} if self.expansions[p] else {}),
-                "halls_home": self.halls_home[p], "creeps": self.creeps[p]}
+                "halls_home": self.halls_home[p], "creeps": self.creeps[p],
+                "first": dict(self.first[p]), "order": [list(x) for x in self.order[p]]}

@@ -1308,6 +1308,35 @@ def test_production_counts_expansions_and_creeps():
     assert (row["expansions"], row["expansion_t"], row["halls_home"], row["creeps"]) == (1, 300, 1, 1)
 
 
+def test_production_records_first_completions_and_the_order():
+    """The episode row's "first" (each type's first completion, game seconds) and "order" (the first completions in
+    order): the early decisions with their timing, for mining choices that decide games (scripts/levers)."""
+    from types import SimpleNamespace as NS
+
+    from warcraftsim.fullgame import trace
+    from warcraftsim.fullgame.trace import Production
+
+    code = lambda c: int.from_bytes(c.encode(), "big")  # noqa: E731
+    player = NS(gold=0, lumber=0, food_used=5, food_cap=12, gold_gathered=0, lumber_gathered=0, start_x=0.0, start_y=0.0)
+    units = [NS(id=10, type_id=code("htow"), owner=0, x=0.0, y=0.0), NS(id=11, type_id=code("hbar"), owner=0, x=50.0, y=0.0),
+             NS(id=12, type_id=code("halt"), owner=0, x=90.0, y=0.0)]
+    ev = lambda k, a, b=0, c=0: NS(kind=k, a=a, b=b, c=c)  # noqa: E731
+    obs = NS(players={0: player, 1: player}, units=units, events=[], game_time=1.0)
+    prod = Production()
+    prod.step(obs)
+    prod.step(NS(**{**vars(obs), "events": [ev(6, 10, 50, code("hpea"))], "game_time": 20.4}))
+    prod.step(NS(**{**vars(obs), "events": [ev(3, 11, code("hbar"))], "game_time": 95.0}))
+    prod.step(NS(**{**vars(obs), "events": [ev(6, 12, 51, code("Hamg")), ev(6, 10, 52, code("hpea"))], "game_time": 130.6}))
+    prod.step(NS(**{**vars(obs), "events": [ev(9, 11, code("Rhde"), 1)], "game_time": 300.0}))
+    row = prod.row(0, obs)
+    assert row["first"] == {"hpea": 20, "hbar": 95, "Hamg": 131, "Rhde": 300}
+    assert row["order"] == [["hpea", 20], ["hbar", 95], ["Hamg", 131], ["Rhde", 300]]
+    assert prod.row(1, obs)["first"] == {} and row["trained"]["hpea"] == 2
+    for i in range(trace.ORDER_N + 4):  # (the order keeps the first ORDER_N)
+        prod._first(0, f"x{i:03d}", 400 + i)
+    assert len(prod.row(0, obs)["order"]) == trace.ORDER_N and len(prod.row(0, obs)["first"]) == 4 + trace.ORDER_N + 4
+
+
 def test_production_counts_a_haunted_mine_as_an_expansion():
     """Undead expand with a haunted gold mine (no hall needed): one finished far from its start counts."""
     from types import SimpleNamespace as NS
