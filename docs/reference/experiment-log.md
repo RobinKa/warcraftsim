@@ -3373,3 +3373,5 @@ burst-levers interim 2 (14:46, 1,538 games; specs' own h2h scores): **hero rule 
 2. Verify in burst-293 that the current's sides play with the rule; verdict on γ 0.9999 vs spec 291ema-heropick2.
 3. Then T4 `--vf-coef 1.0` from the base (291's EMA, or 293's if kept; .adam beside the EMA), then T5 act-ema half-life (next-experiments.md "Queue (2026-12-01 evening)").
 Waiters: key on a verified python PID, never two bursts at once (the 11:23 OOM).
+
+**2026-12-03 12:21 boot**: GPU unlocked, 350 W, no GPU Xid, 61 GB free, box and laptop up, `perf_event_paranoid=1`; dashboard, host stats and remote eval started. `fgself-293` (γ 0.9999) resumed from 21.66M at eb6210e (its Adam, EMA and the exploiter's Adam; the tracebacks in its log are last night's stop), box pointed.
