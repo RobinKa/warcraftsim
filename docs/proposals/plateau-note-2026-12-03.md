@@ -20,7 +20,7 @@ since: the first-hero rule.
 | 291 | hero rule in training | rule | +10 (level with the rule at play time) | kept: the base |
 | 292 | GAE λ 0.98 | hyperparameter | h2h 0.438 | not kept |
 | 293 | γ 0.9999 | hyperparameter | level | not kept |
-| 294 | value-loss weight 1.0 | hyperparameter | level | not kept |
+| 294 | value-loss weight 1.0 | hyperparameter | level (+11); sharp re-judge **-14 ±10** (1,125 h2h) | not kept |
 | 295 | act-EMA half-life 1.75M | hyperparameter | -42 | not kept |
 | 296 | lr 4.5e-5 | hyperparameter | level (+17 ±28); sharp re-judge **-15 ±10** (1,069 h2h) | not kept |
 | Defend bias (burst-mined) | +2 Rhde, human | rule (mined) | level (human +54, ~1.1 SE) | not kept |
