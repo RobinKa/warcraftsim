@@ -22,6 +22,9 @@ since: the first-hero rule.
 | 293 | γ 0.9999 | hyperparameter | level | not kept |
 | 294 | value-loss weight 1.0 | hyperparameter | level | not kept |
 | 295 | act-EMA half-life 1.75M | hyperparameter | -42 | not kept |
+| 296 | lr 4.5e-5 | hyperparameter | level | not kept |
+| Defend bias (burst-mined) | +2 Rhde, human | rule (mined) | level (human +54, ~1.1 SE) | not kept |
+| altar-first (burst-mined) | human altar before barracks | rule (mined) | level | not kept |
 
 ## Reading
 
@@ -96,3 +99,8 @@ for never) is confounded with length and needs the same window control.
 
 Both rules acted as built and both came back to level from an early +30. Defend's human lean (+78, ~1.2 SE) is the
 one worth a longer look.
+
+**Settled** (an hour more, 2,809 rows): Defend 1,930 ±16 pooled, human +54 over the null (~1.1 SE, shrinking);
+altar-first 1,925 ±16, human +33; the null 1,931 ±12. **Neither kept.** The mined residuals were mostly state (a side
+that can afford early Defend is already ahead), not cause: unlike the first hero, these choices are made after the game
+has started to diverge. Mining rules from residuals works best for choices made before anything happens.
