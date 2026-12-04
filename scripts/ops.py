@@ -670,12 +670,14 @@ def swa_path(run: str, avg_from: int, at: int) -> str:
 
 def budget_plan(run: str, burst: str, at: int, avg_from: int, ckpt_steps: int, evals: list[str], current: str = "swa",
                 games: int = 64, processes: int = 16, hours: float = 0.75, py: str = ".venv/bin/python",
-                box: str = BOX) -> dict:
+                box: str = BOX, vs_share: float | None = None, swa_eval: bool = True) -> dict:
     """The budget's commands (run from the repository's root), in order: steps [(label, argv, fatal)], the evaluation
-    worker's argv and its log."""
+    worker's argv and its log. vs_share: burst_prep's --vs-share (None: its default); swa_eval False: with current
+    "ema" the average is still made but not played (a sharp verdict: the burst's games go to the EMA and the control)."""
     swa = swa_path(run, avg_from, at)
     if current == "ema":
-        cur, ev = f"runs/{run}/averaged/ema-{ckpt_steps:016d}.pt", [swa, *[e for e in evals if e != swa]]
+        cur = f"runs/{run}/averaged/ema-{ckpt_steps:016d}.pt"
+        ev = [swa, *[e for e in evals if e != swa]] if swa_eval else [e for e in evals if e != swa]
     else:
         cur, ev = swa, list(evals)
     steps = [("stop the learner", [py, "scripts/selfplay_restart.py", run, "--stop"], True),
@@ -683,7 +685,8 @@ def budget_plan(run: str, burst: str, at: int, avg_from: int, ckpt_steps: int, e
                                         f"systemctl --user stop {BOX_SERVICE}"], False),
              ("average", ["nice", "-n", "5", py, "scripts/average_checkpoints.py", swa, "--run", run,
                           "--from", str(avg_from), "--to", str(ckpt_steps)], True),
-             ("prepare the burst", [py, "scripts/burst_prep.py", burst, run, cur, *ev], True)]
+             ("prepare the burst", [py, "scripts/burst_prep.py", burst, run, cur, *ev,
+                                    *(["--vs-share", f"{vs_share:g}"] if vs_share is not None else [])], True)]
     worker = ["setsid", "nohup", py, "-m", "warcraftsim.fullgame.evalworker", "--run", burst, "--games", str(games),
               "--processes", str(processes), "--host", "tora-burst", "--hours", f"{hours:g}"]
     return {"swa": swa, "current": cur, "evals": ev, "steps": steps, "worker": worker, "log": f"runs/{burst}.log"}
@@ -725,7 +728,7 @@ def cmd_budget(a) -> int:
     rd = root / "runs" / run
     found = [s for s in checkpoints(rd) if s >= at]
     plan = budget_plan(run, a.burst, at, avg_from, found[0] if found else at, a.eval, a.current, a.games, a.processes,
-                       a.hours)
+                       a.hours, vs_share=a.vs_share, swa_eval=not a.no_swa_eval)
     problems = budget_problems(root, run, a.burst, plan, avg_from, at)
     if a.dry_run:
         print(f"cd {root}")
@@ -760,7 +763,8 @@ def cmd_budget(a) -> int:
             break
         time.sleep(a.poll)
     ck = found[0]
-    plan = budget_plan(run, a.burst, at, avg_from, ck, a.eval, a.current, a.games, a.processes, a.hours)
+    plan = budget_plan(run, a.burst, at, avg_from, ck, a.eval, a.current, a.games, a.processes, a.hours,
+                       vs_share=a.vs_share, swa_eval=not a.no_swa_eval)
     print(f"{stamp()} checkpoint {ck:016d}.pt", flush=True)
     problems = budget_problems(root, run, a.burst, plan, avg_from, at)  # (again: hours may have passed; nothing stopped)
     if problems:
@@ -858,6 +862,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--games", type=int, default=64)
     g.add_argument("--processes", type=int, default=16)
     g.add_argument("--hours", type=float, default=0.75)
+    g.add_argument("--vs-share", type=float, default=None,
+                   help="burst_prep's --vs-share (head-to-head launches; default its 0.4; 0.6 for a sharp verdict)")
+    g.add_argument("--no-swa-eval", action="store_true",
+                   help="with --current ema: make the average but do not play it (the games go to the EMA and --eval)")
     g.add_argument("--poll", type=float, default=15.0, help="seconds between checks while waiting")
     g.add_argument("--dry-run", action="store_true", help="print the commands; nothing waited for, stopped or started")
     g.set_defaults(fn=cmd_budget)

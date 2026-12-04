@@ -192,6 +192,11 @@ def test_budget_plan_swa_and_ema():
     assert e["current"] == "runs/fgself-9/averaged/ema-0000000054100000.pt"
     assert e["evals"] == ["runs/fgself-9/averaged/swa-27-54.pt", "runs/fullgame/soups/soup-a.pt"]
     assert e["steps"][3][1][4:] == [e["current"], *e["evals"]]
+    sharp = ops.budget_plan("fgself-9", "burst-9", 54_000_000, 27_000_000, 54_100_000,
+                            ["runs/fullgame/specs/control.json"], current="ema", vs_share=0.6, swa_eval=False)
+    assert sharp["evals"] == ["runs/fullgame/specs/control.json"]
+    assert sharp["steps"][3][1][4:] == [sharp["current"], "runs/fullgame/specs/control.json", "--vs-share", "0.6"]
+    assert [x[0] for x in sharp["steps"]] == labels  # (the average is still made)
 
 
 def test_budget_dry_run_prints_and_touches_nothing(tmp_path, capsys):

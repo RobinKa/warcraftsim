@@ -115,6 +115,10 @@ def main(argv: list[str]) -> int:
                     "<runs>/fullgame/fortress-states.jsonl)")
     ap.add_argument("--probe-vs", default="", help="the probe's undead: this checkpoint (default: the current policy)")
     ap.add_argument("--runs", type=Path, default=Path("runs"), help="the runs folder (default: runs)")
+    ap.add_argument("--vs-share", type=float, default=0.4,
+                    help="the share of launches the current policy plays head to head against an eval checkpoint (each "
+                         "both ways round: 0.4 makes ~57%% of the games head to head, 0.6 ~75%%; the most informative "
+                         "games for a verdict against a control, as they sit near 0.5)")
     a = ap.parse_args(argv)
     probing = bool(a.probe_plans or a.probe_drills)
     if not a.evals and not probing:
@@ -147,7 +151,7 @@ def main(argv: list[str]) -> int:
     dest = Path(ck).name if Path(ck).stem.isdigit() else f"{0:015d}1.pt"  # (the worker reads <steps>.pt only)
     shutil.copy(ck, d / "checkpoints" / dest)
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
-    c.update(eval_vs="0.4", eval_z="0", eval_heuristic="0", eval_human="0",
+    c.update(eval_vs=f"{a.vs_share:g}", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)
     for k in ("probe_plans", "probe_vs", "probe_drills", "drill_states"):
         c.pop(k, None)
