@@ -27,6 +27,7 @@ since: the first-hero rule.
 | altar-first (burst-mined) | human altar before barracks | rule (mined) | level | not kept |
 | 297, 298 | entropy bonus 1e-4, 1e-3 | hyperparameter | entropy unchanged (nulls), stopped at 10M | closed |
 | 299 | act-EMA half-life 7M | hyperparameter | **0 ±10** (sharp: 1,074 h2h, 0.500) | not kept |
+| order temperature T 0.85 / 0.7 (burst-temp) | play-time sampling | rule (play time) | +6 ±12 / **-15 ±11** (sharp: 822 / 966 h2h) | not kept, closed |
 
 ## Reading
 
