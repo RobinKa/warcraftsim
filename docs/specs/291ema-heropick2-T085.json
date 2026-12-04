@@ -1,0 +1,5 @@
+{
+ "base": "runs/fullgame/temps/291ema-order-T085.pt",
+ "hero_picks": "best-2026-12-02",
+ "note": "291's EMA with the hero rule and the order head at temperature 0.85 (logits / 0.85, after which the masks; the targets unchanged): does play-time sampling noise cost strength, as the first hero's did? (2026-12-04)"
+}
