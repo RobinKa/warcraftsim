@@ -3420,3 +3420,5 @@ burst-mined interim (00:14, 841 games; the specs' own h2h against the current, p
 1. Decide on Defend: optionally finish burst-mined (`setsid nohup .venv/bin/python -m warcraftsim.fullgame.evalworker --run burst-mined --games 64 --processes 16 --host tora-burst --hours 1 >> runs/burst-mined.log 2>&1 < /dev/null &`) for ~700 more games.
 2. The next training fork from 291's EMA (.adam beside it): the queue's remaining ideas (act-ema 7M, the entropy bonus 1e-4) or Defend in training (a selfplay flag for spec "classes" like --hero-picks would be needed); its rows feed the mining (scripts/levers/firsts.py, firsts_check.py: undead tier timing with the window control next).
 3. Waiters key on verified python PIDs; never two bursts at once.
+
+**2026-12-04 11:01 boot**: GPU unlocked, 350 W, no GPU Xid, 76 GB free, box and laptop up, `perf_event_paranoid=1`; dashboard, host stats, remote eval started. **burst-mined resumed** at 11:02 for 1 h (worker 8521) to settle the Defend probe (its human cell +78 ~1.2 SE at 1,722 games).
