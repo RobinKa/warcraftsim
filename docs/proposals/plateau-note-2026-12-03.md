@@ -119,3 +119,28 @@ The broad table's -333 for "never" survives the window control in agent games, b
 and against the AI timing does not matter at all. It reads as the Defend signal did: a side that cannot afford its tier
 is already behind. A rule forcing the tier would move about 6% of undead agent-game sides: not worth a probe. Human, orc
 and night elf tier timings are within ±2 SE apart from a late (10-14 min) tier.
+
+## Methodology audit (2026-12-04): the verdicts were weaker than they read
+
+The user asked whether a dozen level results means the setup is optimal, or the testing is flawed. Partly the testing:
+
+* **Few direct games.** A fork's verdict is its EMA against the control, but a 0.75 h burst spread ~430 head-to-head
+  games over 5-6 policies (the SWA, the control, 269's EMA with and without the rule, the soup): the fork met the
+  control in only 54-94 games (burst-292 88, 293 94, 294 54, 295 77, 296 89; ±0.10-0.13 in score, ~±70-85 Elo).
+  The rest of the evidence came through games against the insane AI, which the policies win ~93% of the time (each
+  such game carries about a quarter of an even game's information).
+* **The difference's error was ~±30, not ±20.** Each pooled rating was ±20-27, and a fork-minus-control difference
+  carries both. "Level" ruled out only effects beyond ~±60 at 2 SE. A +15 or +25 gain read as level.
+* **What still holds.** The method is not biased: the null fork (281) and the null spec (h2h ~0.5 in burst-mined)
+  came back level. It also saw the large effects: harm (act-EMA 1.75M -42, shaping 0.25 -99, 1.0 -74) and the gains
+  before the plateau (269 +74, league history +41). The runs taken to 54-81M (260, 261, 267) did not climb either, so
+  the plateau is not only a 27M artefact.
+
+**The fix: sharp verdict bursts** (4086a34). `ops.py budget ... --current ema --no-swa-eval --vs-share 0.6 --hours 1.5
+--eval <control spec>`: only the fork's EMA and the control. ~75% of the games are head to head (~1,100 in 1.5 h,
+±0.015 in score, ~±10 Elo). The rest are AI matchups played by both policies in turn (paired), with the handicap rungs.
+Extend a burst that leans ≥+10 by another hour before deciding.
+
+**Re-judging what leaned up.** The old forks' 27M EMAs still exist. Sharp bursts against the control re-judge them
+without training: 296 (lr 4.5e-5, +17 ±28 in burst-296), 294 (vf-coef 1.0, +11), then 293 (γ 0.9999, -4). If two or
+more hold at ~+15, they stack in one fork (small gains compound: that is how the plateau would move).
