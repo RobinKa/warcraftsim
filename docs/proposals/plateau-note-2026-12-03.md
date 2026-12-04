@@ -126,7 +126,8 @@ The user asked whether a dozen level results means the setup is optimal, or the 
 
 * **Few direct games.** A fork's verdict is its EMA against the control, but a 0.75 h burst spread ~430 head-to-head
   games over 5-6 policies (the SWA, the control, 269's EMA with and without the rule, the soup): the fork met the
-  control in only 54-94 games (burst-292 88, 293 94, 294 54, 295 77, 296 89; ±0.10-0.13 in score, ~±70-85 Elo).
+  control in only 54-94 games (burst-292 88, 293 94, 294 54, 295 77, 296 89; ±0.05-0.07 in score at 1 SE, ~±36-45
+  Elo; `ops.py burst`'s h2h ± is a 95% interval, 1.96 SE).
   The rest of the evidence came through games against the insane AI, which the policies win ~93% of the time (each
   such game carries about a quarter of an even game's information).
 * **The difference's error was ~±30, not ±20.** Each pooled rating was ±20-27, and a fork-minus-control difference
@@ -138,7 +139,7 @@ The user asked whether a dozen level results means the setup is optimal, or the 
 
 **The fix: sharp verdict bursts** (4086a34). `ops.py budget ... --current ema --no-swa-eval --vs-share 0.6 --hours 1.5
 --eval <control spec>`: only the fork's EMA and the control. ~75% of the games are head to head (~1,100 in 1.5 h,
-±0.015 in score, ~±10 Elo). The rest are AI matchups played by both policies in turn (paired), with the handicap rungs.
+±0.015 in score at 1 SE, ~±10 Elo; burst-299 had 592 of 820 rows head to head after 50 min, ±0.020). The rest are AI matchups played by both policies in turn (paired), with the handicap rungs.
 Extend a burst that leans ≥+10 by another hour before deciding.
 
 **Re-judging what leaned up.** The old forks' 27M EMAs still exist. Sharp bursts against the control re-judge them
