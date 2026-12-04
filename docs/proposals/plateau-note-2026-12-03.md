@@ -25,6 +25,8 @@ since: the first-hero rule.
 | 296 | lr 4.5e-5 | hyperparameter | level | not kept |
 | Defend bias (burst-mined) | +2 Rhde, human | rule (mined) | level (human +54, ~1.1 SE) | not kept |
 | altar-first (burst-mined) | human altar before barracks | rule (mined) | level | not kept |
+| 297, 298 | entropy bonus 1e-4, 1e-3 | hyperparameter | entropy unchanged (nulls), stopped at 10M | closed |
+| 299 | act-EMA half-life 7M | hyperparameter | **0 ±10** (sharp: 1,074 h2h, 0.500) | not kept |
 
 ## Reading
 
