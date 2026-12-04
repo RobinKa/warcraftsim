@@ -87,3 +87,12 @@ window. In games of 10 minutes or more:
 
 **Mining to repeat** on the next forks' rows: undead tier timing (the broad table's strongest agent-game signal, -333
 for never) is confounded with length and needs the same window control.
+
+**The probes' outcome** (burst-mined, 1,722 games):
+
+* **Defend:** 1,943 ±21 pooled, h2h 0.510. Its human cell is 2,031 ±49 against the null's 1,953 ±44.
+* **Altar-first:** 1,938 ±20, h2h 0.507, human +45.
+* **The null:** 1,932, h2h 0.514.
+
+Both rules acted as built and both came back to level from an early +30. Defend's human lean (+78, ~1.2 SE) is the
+one worth a longer look.
