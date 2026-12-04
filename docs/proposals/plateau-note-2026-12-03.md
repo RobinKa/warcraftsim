@@ -104,3 +104,18 @@ one worth a longer look.
 altar-first 1,925 ±16, human +33; the null 1,931 ±12. **Neither kept.** The mined residuals were mostly state (a side
 that can afford early Defend is already ahead), not cause: unlike the first hero, these choices are made after the game
 has started to diverge. Mining rules from residuals works best for choices made before anything happens.
+
+**Undead tier timing, window-controlled** (fgself-296 + 297's rows, 2026-12-04; games of 12 minutes or more, residuals
+within own race x opponent race x kind):
+
+| undead's tier 2 started | against agents | against the AI |
+|---|---|---|
+| before minute 7 | +99 ±27 (104) | -10 ±43 |
+| 7-9 min | +44 ±12 (650) | -8 ±14 |
+| 9-12 min | -76 ±23 (189) | +26 ±23 |
+| not by minute 12 | **-310 ±46 (63)** | +2 ±23 |
+
+The broad table's -333 for "never" survives the window control in agent games, but only ~6% of undead sides fall there,
+and against the AI timing does not matter at all. It reads as the Defend signal did: a side that cannot afford its tier
+is already behind. A rule forcing the tier would move about 6% of undead agent-game sides: not worth a probe. Human, orc
+and night elf tier timings are within ±2 SE apart from a late (10-14 min) tier.
