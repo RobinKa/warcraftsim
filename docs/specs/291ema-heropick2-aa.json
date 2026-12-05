@@ -1,0 +1,5 @@
+{
+ "base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "note": "A/A copy of 291ema-heropick2 (the same network and rule under its own ratings name): the control against itself, to check that a sharp burst reads 0.500 (fable review R3)"
+}

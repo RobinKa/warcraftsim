@@ -3483,3 +3483,14 @@ Queued overnight: **`fgself-302`** = a **null fork** of the base recipe (291's E
 3. **Targets vs the hero rule (training, design):** 48% of fgself-300's target games on a ruled side (1,597 of 3,327) drew a target whose first hero the rule masks (e.g. orc targets with the Blademaster). The policy made the rule's hero first and the target's second in 98%; the target hero's lessons are dropped while masked. Its effect on the judged no-target play is unmeasured. fgself-301 (z-share 0.25) shrinks it; a fork that draws only targets agreeing with the rule is a candidate.
 
 `fgself-301` at 11.8M (23:08): 3,610 steps/s, kl 0.0007, ema_dist 0.0039, no non-finite rows; box active, no refused code; vs AI (no target) 0.906 (909), race-balanced 0.924 ±0.016. **Training mix at z-share 0.25**: target games 18.9% (was ~58%); against the AI 75% free now (won 0.93; target 0.79), against agents 87% free (0.59; target 0.54); AI games 48% of all. RAM 51 GB used / 9 available; disk 56 GB free.
+
+**Outside review** (2026-12-05 evening, a Fable subagent, read-only; `docs/proposals/fable-review-2026-12-05.md`, its scripts in `scripts/levers/review-2026-12-05/`). Main findings:
+- The four sharp forks average 0.4855 ±0.006 against the control (-10 ±4), whatever changed; the deficit is in games under 15 min (the null fork 302 settles it).
+- 269's EMA with the rule is +17 ±20 over the control (291 added nothing measurable).
+- Peer games are decided at minutes 4-8 (median 7.7), then run to 19.4 on one mine that empties at ~24-30 min; 24 of 15,268 sides expand; the ties are stand-offs without income.
+- Training is far from the judged game: 3.4-4.3% of the steps are a real start, no target, against agents; the self-play balance tax (`--win-balance 0.5`, never run off since 136) makes human vs undead 0.42 in training against 0.045 judged.
+- One unit type per race.
+
+Ranked proposals R1-R13: a late second mine as a play-time rule (R1); a sharp re-judge of the research/tech bias (R2); an A/A and base check (R3); no tax between agents (R4); more real starts (R5); race specialists, orc first (R6).
+
+**Queued: burst-aa** (R3 + R2 step 1, 4 h after burst-302; guarded waiter 312425, runs/waiter-aa.log): the control spec as the current against its A/A copy `291ema-heropick2-aa` (new), `269ema-heropick2` and `291ema-heropick2-research`; prep dry-run checked.
