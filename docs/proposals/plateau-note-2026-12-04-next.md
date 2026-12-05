@@ -42,3 +42,26 @@ insane, 0.74 vs 0.59 in ~34 each, with fewer workers). **No temperature kept; th
 gain came from one early choice with a large measured cost, not from sampling noise in general: sharpening every order
 removes useful variety as well as mistakes. Next on the GPU: burst-294s (the re-judge of vf-coef 1.0), then the
 overnight fork `fgself-300` (ai-share 0.5) with a sharp budget.
+
+## 2026-12-05: two more pre-game choices checked
+
+**Undead's first hero** (free under best-2026-12-02; `scripts/levers/undead_first_hero.py`, training rows of 291-300,
+9,380 undead sides; residuals within own race x opponent race x kind, Elo-equivalent ± 1 SE):
+
+| against | Death Knight | Lich | Dreadlord | Crypt Lord |
+|---|---|---|---|---|
+| human (AI / agents) | -44 / -62 | +42 / +95 | +68 / +30 | +65 / +65 |
+| orc | +32 / +21 | +25 / -25 | -113 / -78 | -116 / +20 |
+| undead | -82 / +54 | +30 / -31 | +99 / -59 | +156 / -23 |
+| night elf | -3 / +52 | +24 / -58 | +53 / -184 | -117 / -91 |
+
+Consistent across kinds only against human (not the Death Knight) and orc (not the Dreadlord). A rule for those two
+matchups would move ~60% and ~30% of their undead games by ~+60-100 Elo each: ~+5 pooled, below what a sharp burst
+resolves (±10). Not probed. The second hero (mined on 2026-12-04) is smaller still. **The hero-rule line is done.**
+
+**Target games.** The learner's training games carry a target strategy (`--z-share 0.75`) far more often than the
+judged games, which play without one (`eval_z 0`). In 296-299's training rows: against the AI 75% of games had a
+target (won 0.77) and 25% none (won 0.92); against agents ~45% had one. Only ~12% of all training games are the
+judged mode against the AI. The per-matchup target picker was ruled out on 2026-11-26 (target play is weaker), but
+the share itself is a training-mix lever of the AI share's kind: `fgself-301` = 291's EMA + `--z-share 0.25` (180 was
+level at 0.25 under the old ±30 bursts), queued after burst-300 by a guarded waiter, judged by a sharp burst.
