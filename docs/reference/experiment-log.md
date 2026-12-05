@@ -3468,3 +3468,5 @@ Mining while fgself-300 trains (18:40): **undead's first hero** (free under the 
 `fgself-300` at 20.7M (19:59): 3,573 steps/s, kl 0.0009, ema_dist 0.0042, no non-finite rows, one exploiter reset; box active, no refused code; vs AI (no target) 0.901 (196), race-balanced 0.913 ±0.037. RAM steady (52 GB used, 8 GB available). burst-300 at 26.9M ~20:30.
 
 `fgself-300` reached 26.97M at 20:30; the budget stopped it and the box, averaged 17-27M (swa-17-27, 31 checkpoints; not in the burst) and launched **burst-300** at 20:31 (worker 81522, 1.5 h, sharp: 300's EMA vs spec 291ema-heropick2). Waiter 26197 waits on 81522 (its PID parse took "300" from the burst's name; its check fell back to the verified worker), then forks fgself-301. Interim (15 min, 226 rows): 300 scores 0.449 ±0.040 (1 SE, 148 h2h), too early to read.
+
+burst-300 interim (21:36, 64 min, 1,018 rows): 300's EMA (ai-share 0.5) scores **0.486 ±0.017** (1 SE, 726 h2h) against the control: -10 ±12; pooled 1,915 ±16 vs 1,928 ±9; vs insane 0.92 vs the control's 0.87. Not leaning up: no extension; waiter 26197 forks fgself-301 after it (~22:05).
