@@ -39,6 +39,9 @@ current policy's sides play the spec. Its ratings name: "spec avg <the file's st
 
 (docs/specs/ holds these three.)
 
+The hero rule (selfplay --hero-picks; the worker gives run.json's to the current policy's sides): a CURRENT checkpoint of
+another run than SOURCE_RUN plays its own run's rule, not SOURCE_RUN's (current_rule; a spec its own).
+
 --runs DIR: the runs folder (default runs; a dry run into a temporary folder holding a copy of SOURCE_RUN's files).
 """
 import argparse
@@ -100,6 +103,40 @@ def spec_check(policies: list[str], vocab: dict) -> list[str]:
     return out
 
 
+def _rule(v):
+    """A run.json config's hero_picks as given (None: none; runs from before the flag lack the key, others hold "")."""
+    return None if v in (None, "", "None", {}) else v
+
+
+def current_rule(cur: str, src: str, config: dict, runs: Path) -> tuple[object, str | None]:
+    """The hero rule (selfplay --hero-picks) the burst's current policy is to play its sides with. The evaluation worker
+    gives the copied config's rule to the sides of "current" (policyspec.side_rule), so a checkpoint from another run
+    than SOURCE_RUN played SOURCE_RUN's rule, under the checkpoint's own ratings name: 269's EMA as the current of a burst
+    of fgself-29x's config (burst-levers', burst-drills' and burst-probe's pattern, their sources then without a rule)
+    would have played with the rule it was never trained with, and 291's EMA in a burst of a run without one without the
+    rule it was trained with, its games rated alike. A checkpoint under RUNS/<run>/ plays its own run's rule (its
+    run.json); a spec its own (policyspec.side_specs, before the config's); anything else SOURCE_RUN's, said.
+    -> (config["hero_picks"]'s value, None to leave it out; a note to print, or None)."""
+    from warcraftsim.fullgame import policyspec
+    have = _rule(config.get("hero_picks"))
+    if policyspec.is_spec(cur):
+        return have, None
+    try:
+        rel = Path(cur).resolve().relative_to(Path(runs).resolve())
+    except ValueError:
+        rel = None
+    run = rel.parts[0] if rel is not None and len(rel.parts) > 1 else None
+    if run == src:
+        return have, None
+    meta = Path(runs) / run / "run.json" if run else None
+    if meta is None or not meta.exists():
+        return have, (f"hero rule: the current is no run's checkpoint: it plays {src}'s rule ({have})" if have else None)
+    own = _rule((json.loads(meta.read_text()).get("config") or {}).get("hero_picks"))
+    if own == have:
+        return have, None
+    return own, (f"hero rule: the current plays its own run's ({run}: {own}), not {src}'s ({have})")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawTextHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -150,6 +187,13 @@ def main(argv: list[str]) -> int:
         c["current_spec"] = cur
     dest = Path(ck).name if Path(ck).stem.isdigit() else f"{0:015d}1.pt"  # (the worker reads <steps>.pt only)
     shutil.copy(ck, d / "checkpoints" / dest)
+    rule, note = current_rule(cur, a.src, c, a.runs)  # (a checkpoint of another run: its own run's hero rule)
+    if rule is None:
+        c.pop("hero_picks", None)
+    else:
+        c["hero_picks"] = rule
+    if note:
+        print(note)
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs=f"{a.vs_share:g}", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)

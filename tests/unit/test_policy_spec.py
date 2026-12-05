@@ -430,6 +430,44 @@ def test_burst_prep_with_specs(tmp_path, monkeypatch):
     assert hero.exists() and router.exists()
 
 
+def test_burst_prep_gives_the_current_its_own_runs_hero_rule(tmp_path, monkeypatch, capsys):
+    """A burst's current from another run than the source plays its own run's hero rule (the worker gives the copied
+    config's rule to the current's sides): not the source's rule it was never trained with, nor none for one that was."""
+    bp = _script("burst_prep")
+    ck = _ckpts(tmp_path)
+    runs = tmp_path / "runs"
+    monkeypatch.chdir(tmp_path)
+    for name, rule in (("fgself-29", "best-2026-12-02"), ("fgself-26", None), ("fgself-28", '{"orc": "Ofar"}')):
+        d = runs / name
+        (d / "averaged").mkdir(parents=True)
+        (d / "vocab.json").write_text(json.dumps(VOCAB))
+        (d / "run.json").write_text(json.dumps({"config": {"map": "echo100", **({"hero_picks": rule} if rule else {})}}))
+        (d / "averaged" / "ema-0000000000000005.pt").write_bytes(b"x")  # (copied, never read)
+
+    def made(burst: str) -> dict:
+        return json.loads((runs / burst / "run.json").read_text())["config"]
+    ema = "runs/{}/averaged/ema-0000000000000005.pt".format
+    # the source's own checkpoint: its rule, as before, nothing said
+    assert bp.main(["burst-a", "fgself-29", ema("fgself-29"), ck["orc"], "--runs", str(runs)]) == 0
+    assert made("burst-a")["hero_picks"] == "best-2026-12-02" and "hero rule" not in capsys.readouterr().out
+    # a run's checkpoint trained without the rule, in a burst of a run with it: no rule (was the source's)
+    assert bp.main(["burst-b", "fgself-29", ema("fgself-26"), ck["orc"], "--runs", str(runs)]) == 0
+    assert "hero_picks" not in made("burst-b") and "its own run's (fgself-26: None)" in capsys.readouterr().out
+    # one trained with a rule, in a burst of a run without: its own rule (was none)
+    assert bp.main(["burst-c", "fgself-26", ema("fgself-29"), ck["orc"], "--runs", str(runs)]) == 0
+    assert made("burst-c")["hero_picks"] == "best-2026-12-02"
+    assert bp.main(["burst-d", "fgself-29", ema("fgself-28"), ck["orc"], "--runs", str(runs)]) == 0
+    assert made("burst-d")["hero_picks"] == '{"orc": "Ofar"}'
+    capsys.readouterr()
+    # no run's checkpoint (a soup, a file elsewhere): the source's, said
+    assert bp.main(["burst-e", "fgself-29", ck["human"], ck["orc"], "--runs", str(runs)]) == 0
+    assert made("burst-e")["hero_picks"] == "best-2026-12-02" and "no run's checkpoint" in capsys.readouterr().out
+    # a spec as the current: its own rule decides on its sides (policyspec.side_specs), the config as copied
+    _write(runs / "fullgame" / "specs" / "hero.json", {"base": ck["human"], "hero_picks": {"human": "Hamg"}})
+    assert bp.main(["burst-f", "fgself-26", "runs/fullgame/specs/hero.json", ck["orc"], "--runs", str(runs)]) == 0
+    assert "hero_picks" not in made("burst-f") and made("burst-f")["current_spec"] == "runs/fullgame/specs/hero.json"
+
+
 def test_ratings_name_a_spec_as_its_own_player():
     assert ratings.checkpoint_name("runs/fullgame/specs/269-hero.json") == "spec avg 269-hero"
     assert ratings.checkpoint_name("/home/x/warcraftsim/runs/fullgame/specs/router.json") == "spec avg router"
