@@ -19,7 +19,8 @@ fork against the control to ~±10 Elo (1 SE). First results: act-EMA 7M 0 ±10 (
 | play-time rules (the hero rule) | the one gain since 11-28 (+27) | a burst | **yes: the temperature probe** |
 | play-time sampling temperature | burst-temp: T 0.85 +6 ±12, T 0.7 -15 ±11 (T 0.8 made a BC agent passive on 2026-10-14) | a burst (order_temp in a checkpoint copy) | done: not kept |
 | second-hero rule | mining (296-299, within the first hero): human Tinker -110 (AI) / -169 (agents); orc Tauren Chieftain -82 / -40; best-second spreads ~+20-60 | a spec feature + a burst | later: banning the worst is worth ~+2-5 pooled; forcing the best maybe +10-15 if causal |
-| AI share (training mix) | 181 +14 ±14 h2h at 0.5 | a 27M fork | **fgself-300 overnight** |
+| AI share (training mix) | 181 +14 ±14 h2h at 0.5; fgself-300 (0.5) -12 ±10 sharp | a 27M fork | done: not kept |
+| target share (training mix) | 75% of AI training games have a target, the judged games none | a 27M fork | **fgself-301 (0.25)** |
 | shaping weight | 0.25 -99, 1.0 -74: a quadratic in log weight puts the peak at ~0.52 | a fork | no: 0.5 is at the peak |
 | the anchor (ref-kl to fgself-100) | 0 worse, soup anchor -26, workers-only -104, rolling worse | a fork | no |
 | win-probability shaping | not built; needs per-step state logging and a model | days | to scope with the user |
