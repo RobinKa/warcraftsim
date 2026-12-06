@@ -3522,3 +3522,18 @@ burst-302 interim (18:45, 63 min, 1,002 rows): **the null fork scores 0.449 ±0.
 **burst-302** (17:41-19:16, 1,441 rows, sharp): the **null fork** `fgself-302` (291's EMA + 27M of the unchanged recipe) scores **0.470 ±0.015 (1 SE) in 1,057 head-to-head games** against its start: **-21 ±10 Elo** (the first half had read 0.449); pooled 1,900 ±13 vs 1,922 ±8; vs insane level. **Forks minus the null:** 299 (act-EMA 7M) +0.030 ±0.021 (+1.4 SE, ~+21 ±15), 300 +0.013, 294 +0.010, 301 +0.010, 296 +0.009 (all ±0.020-0.021): no change hurt, none beat the null by 2 SE; training from 291's EMA drifts ~20 down against it. Write-up: plateau-note-2026-12-04-next.md, "The null fork". **burst-aa** launched by waiter 55848 at 19:17 (worker 493715, verified; 5 h: the control spec as the current against the A/A copy, 269ema-heropick2, the research bias and the late_expand rule).
 
 burst-aa interim (20:17, 1 h): too early for the scores (each eval ~200-260 h2h: A/A 0.584 ±0.033, 269ema-heropick2 0.509, research 0.514, late_expand 0.502; eval scores = 1 minus the h2h column). **R1 in real games mostly does not work yet**: of 328 late_expand sides 58 were asked (median minute 17.9), the camp stood in nearly all and the army cleared it in 6 (`held_orders` up to 328: the army taken from the policy for nothing), a hall started in 14 (several "started" 2 s before "lost" with no hall order: a miscount), done in 5 (undead haunts), and no worker was moved in any (gold from the second mine 0). No evalworker errors. The burst goes on (it measures R1 as it stands); the R1 subagent is fixing the camp, the hall count and the worker move on its branch.
+
+**R1 fixes** (subagent, commit 086028a on `worktree-agent-ac6e2562d5753b78e`; 1,296 CPU unit tests pass; merge after burst-aa ends, its worker runs master). Causes found in burst-aa's rows and 7 replays:
+1. The camp group was re-picked every look, strung out on the walk, failed the checks and was re-sent (7-130 orders); where the camp fell the policy had already spent the bank.
+2. Any own hall frame near the natural counted, including the policy's own frames killed by the camp.
+3. A haunted or entangled mine hides the plain mine under it, and the rule took the plain one, so no worker matched.
+
+Fixes:
+- The army goes only at 3x the camp's strength with heroes above 60% HP, as a fixed group, at most 2 tries of 120 s.
+- The hall's cost is held from the policy only during the fight.
+- Only the rule's own new hall counts.
+- Haunted and entangled mines are preferred.
+- Workers near the main count, and the move window reopens when the main runs out.
+- A policy-built hall at the natural gets the workers too.
+
+New row fields: low_at, camp_tries, camp_end, held_s, kept_s, policy_hall.
