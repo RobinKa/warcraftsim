@@ -3510,3 +3510,5 @@ burst-301 interim (14:43, 57 min, 929 rows): 301's EMA (z-share 0.25) scores **0
 **`fgself-302`** (15:20, code bd166a9c087d, learner PID 225442): **the null fork** (291's EMA, the recipe unchanged: ai-share 0.8, z-share 0.75, lr 3e-5, act-ema 3.5M, the hero rule; no late_expand); box pointed 15:21, no refused code; clean at 1.4M (3,893 steps/s, kl 0.0006). Sharp budget PID 231435 makes burst-302 at 26.9M (~17:45).
 
 **R1 merged** (15:35, cherry-pick of 5f78600; 100 tests pass on CPU) after 302's checkout was pinned; spec `runs/fullgame/specs/291ema-heropick2-lateexpand.json` in place; burst-aa's prep dry run with it as a fourth eval passes (vocab checked). burst-aa (waiter 55848) will run 5 h with the A/A, 269ema-heropick2, research and late_expand specs after burst-302.
+
+`fgself-302` (null fork) at 11.5M (16:21): 3,391 steps/s, kl 0.0008, ema_dist 0.0040, no non-finite rows; box active, no refused code; vs AI (no target) 0.918 (281). Disk 51 GB free (falling ~3 GB/h; archive old runs to the box below ~40-45 GB); RAM 8 GB available.
