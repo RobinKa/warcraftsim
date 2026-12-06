@@ -3504,3 +3504,9 @@ Ranked proposals R1-R13: a late second mine as a play-time rule (R1); a sharp re
 `fgself-301` reached 26.97M at 13:45; the budget made **burst-301** (worker 56683, verified, 1.5 h, sharp: 301's EMA vs spec 291ema-heropick2). Interim (11 min, 183 rows): 0.420 ±0.046 (1 SE, 112 h2h), too early. Waiter 25532 waits on 56683 (then forks fgself-302); waiter 55848 on 25532 (then burst-aa).
 
 burst-301 interim (14:43, 57 min, 929 rows): 301's EMA (z-share 0.25) scores **0.484 ±0.018** (1 SE, 698 h2h) against the control: -11 ±13, the forks' usual level (fable review: -10 ±4); pooled 1,908 ±15 vs 1,925 ±9. Not leaning up: no extension.
+
+**burst-301** (13:45-15:20, 1,483 rows, sharp): `fgself-301`'s 27M EMA (291's EMA + `--z-share 0.25`) scores **0.480 ±0.014 (1 SE) in 1,116 head-to-head games** against the control: **-14 ±10 Elo**; pooled 1,909 ±13 vs 1,925 ±9; vs insane level (0.90 / 0.91). **z-share 0.25 not kept** (at the forks' common -10 ±4; the null fork reads next).
+
+**`fgself-302`** (15:20, code bd166a9c087d, learner PID 225442): **the null fork** (291's EMA, the recipe unchanged: ai-share 0.8, z-share 0.75, lr 3e-5, act-ema 3.5M, the hero rule; no late_expand); box pointed 15:21, no refused code; clean at 1.4M (3,893 steps/s, kl 0.0006). Sharp budget PID 231435 makes burst-302 at 26.9M (~17:45).
+
+**R1 merged** (15:35, cherry-pick of 5f78600; 100 tests pass on CPU) after 302's checkout was pinned; spec `runs/fullgame/specs/291ema-heropick2-lateexpand.json` in place; burst-aa's prep dry run with it as a fourth eval passes (vocab checked). burst-aa (waiter 55848) will run 5 h with the A/A, 269ema-heropick2, research and late_expand specs after burst-302.
