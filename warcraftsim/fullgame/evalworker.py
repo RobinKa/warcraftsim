@@ -146,6 +146,9 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            # bursts too, burst_prep copying the source run's config. Without it here the laptop's evaluation games and every
            # burst played a run trained with the rule without it: fgself-291's first evaluation rows)
            **({"hero_picks": policyspec.hero_picks(c["hero_picks"])} if c.get("hero_picks") else {}),
+           # (--late-expand: the same, policyspec.side_late; run.json holds the flag's text, "" when off)
+           **({"late_expand": policyspec.late_table(c["late_expand"])}
+              if policyspec.late_table(c.get("late_expand")) else {}),
            "inputs_camps": num("inputs_camps", 0, int),  # (--inputs-camps: the same)
            "tech_mask": num("tech_mask", 0, int), "valid_mask": num("valid_mask", 0, int), "neutral": num("neutral", 0, int), "macros": num("macros", 0, int), "spells": num("spells", 0, int), "shop_items": num("shop_items", 0, int), "full_vocab": num("full_vocab", 0, int), "obs_full": num("obs_full", 0, int), "fine_points": num("fine_points", 0, int),
            "macros_off": "" if c.get("macros_off") in (None, "None") else str(c.get("macros_off")),
@@ -250,7 +253,8 @@ def spec_check(cfg: dict, keys: dict) -> bool:
               + (f"; hero picks {sp['hero_picks']}" if sp["hero_picks"] else "")
               + (f"; bias {sp['bias']}" if sp["bias"] else "")
               + (f"; classes {sp['classes']}" if sp.get("classes") else "")
-              + (f"; build first {sp['build_first']}" if sp.get("build_first") else ""), flush=True)
+              + (f"; build first {sp['build_first']}" if sp.get("build_first") else "")
+              + (f"; late expand {sp['late_expand']}" if sp.get("late_expand") else ""), flush=True)
     if bad:
         raise SystemExit("policy specs: " + "; ".join(bad))
     return bias

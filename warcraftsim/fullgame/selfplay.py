@@ -62,6 +62,7 @@ from . import explore as xplore
 from . import features as fx
 from . import modes as zmodes
 from . import late as late_game
+from . import lateexpand
 from . import probe as probe_mod
 from . import policyspec
 from . import scenarios
@@ -3035,6 +3036,16 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         if mask is not None:
             bots[s].view.build_first = (int.from_bytes(code.encode("latin-1"), "big"), mask)
             build_first[s] = code
+    # the late second mine (a spec's late_expand; --late-expand on every agent side of a training game and the run's
+    # current policy's in evaluation, policyspec.side_late): once the side's main runs under its share of a full mine,
+    # the harness takes its natural (lateexpand.py: View.late_expand, read by that side's agent alone). Not in GRPO's
+    # games (a branch replays its source's commands without the agents: the rule's state would not follow)
+    late_rules: dict[int, lateexpand.LateExpand] = {}
+    for s in bots if grpo is None else ():
+        got = (policyspec.side_late(cfg, specs, keys, s, train) or {}).get(races[s])
+        if got:
+            late_rules[s] = bots[s].view.late_expand = lateexpand.LateExpand(
+                s, races[s], got["below"], float(getattr(bots[s].enc, "mine_full", 12500.0)))
     # strategy conditioning (--z-pool): --z-share of the learner's trained sides play toward a strategy drawn for
     # their race (and their opponent's, when the pool has some): the global vector's strategy block, and a
     # reward for the items made by now, theirs against the strategy's (strategy.mismatch); none in evaluation
@@ -3626,6 +3637,9 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
             "build_first_at": {str(s): (None if (k := getattr(bots[s].view, "build_first_at", None)) is None
                                         else round(k * cfg["step_seconds"], 1)) for s in build_first}}
            if build_first else {}),
+        # (the late second mine's sides: asked, the camp, the hall's start and finish, the workers moved, the gold from the
+        # second mine; lateexpand.LateExpand.report)
+        **({"late_expand": {str(s): r.report() for s, r in late_rules.items()}} if late_rules else {}),
         **({"z_build": builders[side].log, "z_refusals": builders[side].why,
             "z_blocked": {c: dict(v) for c, v in builders[side].blocked.items()}} if side in builders else {}),
         **({"z_modes": trackers[side].report()} if side in trackers else {}),
@@ -6668,6 +6682,13 @@ def main(argv: list[str] | None = None) -> int:
                     "vs human and orc and Priestess vs night elf and undead, undead Dreadlord vs human and undead and Death "
                     "Knight vs orc and night elf), a JSON object {own race: hero code or {opponent race: hero code}} or "
                     "its file. The teacher's first hero lesson follows it. Empty: off")
+    ap.add_argument("--late-expand", default="", help="the late second mine (policyspec.py's late_expand, lateexpand.py) "
+                    "on every agent side of the training games (as --hero-picks: the learner's, its past snapshots' and "
+                    "exploiters'; never the built-in AI's) and the current policy's in evaluation: once the side's main "
+                    "mine holds under this share of a full one, its base is safe and its bank covers the hall, the "
+                    "harness takes its natural (the army clears the camp under the teacher's checks, the expand order "
+                    "builds the hall at people's spot, the dry main's gold workers move over); once a game, no labels. "
+                    "A share (0.3), a JSON object ({\"below\": 0.3} or by own race) or its file. Empty: off")
     ap.add_argument("--attack-lesson", type=float, default=0.0, help="X (with --teach): attacks on a unit where the "
                     "engine's attack-move picks last (workers have its lowest priority; the policy attack-moves, ~1%% of "
                     "its attacks on a unit): an enemy worker in reach of the side's army with no enemy army unit near it, "
@@ -7390,6 +7411,10 @@ def main(argv: list[str] | None = None) -> int:
         policyspec.hero_picks(args.hero_picks)
     except ValueError as e:
         ap.error(f"--hero-picks: {e}")
+    try:  # (--late-expand: its table checked before any game starts; its halls in the vocabulary, below)
+        policyspec.late_table(args.late_expand)
+    except ValueError as e:
+        ap.error(f"--late-expand: {e}")
     for c in args.eval_checkpoints or []:  # (a policy spec is the evaluation worker's: scripts/burst_prep.py)
         if policyspec.is_spec(c):
             ap.error(f"--eval-checkpoints {c}: a policy spec plays in a burst (scripts/burst_prep.py, the evaluation "
@@ -7521,6 +7546,12 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--hero-picks: " + "; ".join(bad))
         print(f"--hero-picks {args.hero_picks}: the first hero of every agent side of the training games is "
               f"{policyspec.hero_picks(args.hero_picks)}", flush=True)
+    if policyspec.late_table(args.late_expand):  # (a hall with no class in the run's vocabulary: its cost unknown)
+        bad = policyspec.late_problems(policyspec.late_table(args.late_expand), vocab)
+        if bad:
+            raise SystemExit("--late-expand: " + "; ".join(bad))
+        print(f"--late-expand {args.late_expand}: the late second mine on every agent side of the training games: "
+              f"{policyspec.late_table(args.late_expand)}", flush=True)
     ref = copy.deepcopy(net).eval() if args.ref_kl > 0 else None
     if ref is not None:
         for p in ref.parameters():
@@ -7920,6 +7951,8 @@ def main(argv: list[str] | None = None) -> int:
            # (--hero-picks: {own race: {opponent race: hero}}, policyspec.hero_picks; only when on, so the remote actors'
            # settings, which the gateway sends them, are as before without it)
            **({"hero_picks": policyspec.hero_picks(args.hero_picks)} if args.hero_picks else {}),
+           # (--late-expand: {own race: {"below": share}}, policyspec.late_table; only when on, as --hero-picks)
+           **({"late_expand": policyspec.late_table(args.late_expand)} if policyspec.late_table(args.late_expand) else {}),
            "unit_credit": args.unit_credit, "unit_gamma": args.unit_gamma, "upgo": args.upgo,
            "hero_level_value": args.hero_level_value,
            "features": args.features, "eval_checkpoints": [str(c) for c in args.eval_checkpoints or []],

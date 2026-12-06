@@ -40,11 +40,25 @@ A JSON file, by convention under runs/fullgame/specs/ (its head-to-head games' t
   towers, lumber mill, blacksmith and arcane vault stay as they are). In features.View.step, the side's own view, as the
   hero rule; never the other side's. A code that is no building of that race (by its first letter) fails to load; one
   with no build class in the vocabulary is a problem.
+* "late_expand" (the late second mine, 2026-12-06; docs/proposals/fable-review-2026-12-05.md, R1): {"below": share}, the
+  rule on every race's side, or per own race {race: {"below": share}} (a race left out: no rule), e.g. {"below": 0.3}.
+  On its side, once a game, a rule of the harness's (lateexpand.py; no labels, nothing kept back ahead of time): once the
+  side's main gold mine holds under `share` of a full one (0 < share < 1), its base is not under attack, its bank covers
+  the hall (undead: the haunted mine, with an acolyte for it) and no hall stands or is going up at its natural, the
+  harness takes the natural: the heroes and the army near them clear its camp first, under the teacher's checks
+  (teacher.Teacher._early_camp: escort, hit points, strength), else it waits; then the --macros expand order as the agent
+  carries it out (the race's hall at people's spot, macros.EXPAND_SPOTS; undead's acolyte haunts the mine; night elf's
+  tree entangles it); once the hall is done, the dry main's gold workers to the new mine. In the side's own view and
+  agent (play.BCAgent: View.late_expand, its step's orders after the policy's); never the other side's. The episode
+  row's "late_expand" by side: asked (game s), the camp cleared by the army, the hall started and done, the workers
+  moved, the gold gathered from the second mine. A race whose hall has no order class in the vocabulary (its cost): a
+  problem.
 * "note": free text (ignored).
 
 selfplay --hero-picks PRESET_OR_JSON: the hero rule alone on every agent side of the training games (the learner's
-current network, its past snapshots and exploiters; never the built-in AI). Nothing here is used without a spec or the
-flag: the games play as before.
+current network, its past snapshots and exploiters; never the built-in AI). selfplay --late-expand SHARE_OR_JSON: the late
+second mine the same way (off by default; side_late). Nothing here is used without a spec or a flag: the games play as
+before.
 """
 
 from __future__ import annotations
@@ -78,7 +92,10 @@ PRODUCTION = {"human": ("hbar", "halt", "hars", "harm", "hgra"),
               "orc": ("obar", "oalt", "osld", "obea", "otto"),
               "undead": ("usep", "uaod", "utod", "uslh", "ubon"),
               "nightelf": ("eaom", "eate", "eaoe", "eaow", "edos")}
-KEYS = ("base", "router", "hero_picks", "bias", "classes", "build_first", "note")
+KEYS = ("base", "router", "hero_picks", "bias", "classes", "build_first", "late_expand", "note")
+LATE_KEYS = ("below",)  # (a "late_expand" setting's keys)
+# the expand order's class per race (features.Encoder.expand_via: its hall's build at a point; undead: haunting a mine)
+LATE_HALLS = {"human": ("htow", 1), "orc": ("ogre", 1), "undead": ("ugol", 2), "nightelf": ("etol", 1)}
 CODE = re.compile(r"[A-Za-z0-9]{4}")  # (a rawcode)
 STEM = re.compile(r"[\w.-]+")  # (the ratings' name: "spec avg <stem>", dashboard.ratings._SPEC)
 _CACHE: dict[str, dict] = {}
@@ -193,6 +210,77 @@ def build_table(value, where: str = "build_first") -> dict[str, str] | None:
     return out or None
 
 
+def late_table(value, where: str = "late_expand") -> dict[str, dict] | None:
+    """A spec's "late_expand" (or selfplay --late-expand's text): {"below": share} (every race the same) or {own race:
+    {"below": share}}; for the flag also a number (the share), a JSON object's text or a JSON file's path -> {race:
+    {"below": share}} (empty, None, 0: None). Raises ValueError on a key that is neither a race nor a setting, the two
+    forms mixed, a missing or unknown setting, a share not strictly between 0 and 1."""
+    form = '{"below": share} or {own race: {"below": share}}'
+    if isinstance(value, str):
+        text = value.strip()
+        if text in ("", "0", "None"):
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            if text.startswith("{"):
+                value = json.loads(text)
+            elif Path(text).expanduser().is_file():
+                value = json.loads(Path(text).expanduser().read_text())
+            else:
+                raise ValueError(f"{where} {value!r}: a share (0.3), a JSON object or a JSON file") from None
+    if value is None or value == {} or (isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = {"below": value}
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}: {form}, not {type(value).__name__}")
+    races = [k for k in value if k in RACES]
+    if races and len(races) != len(value):
+        raise ValueError(f"{where}: races and settings mixed ({sorted(value)}): one form or the other")
+    per = value if races else {r: value for r in RACES}
+    out: dict[str, dict] = {}
+    for race, v in per.items():
+        if not isinstance(v, dict):
+            raise ValueError(f"{where} {race}: {form}")
+        bad = sorted(set(v) - set(LATE_KEYS))
+        if bad:
+            raise ValueError(f"{where}: unknown keys {bad} (settings: {', '.join(LATE_KEYS)}; races: {', '.join(RACES)})")
+        if "below" not in v:
+            raise ValueError(f"{where} {race}: 'below' (the main mine's share of a full one) is needed")
+        try:
+            b = float(v["below"])
+        except (TypeError, ValueError):
+            raise ValueError(f"{where} {race}: 'below' is a number, not {v['below']!r}") from None
+        if isinstance(v["below"], bool) or not (math.isfinite(b) and 0.0 < b < 1.0):
+            raise ValueError(f"{where} {race}: 'below' strictly between 0 and 1, not {v['below']!r}")
+        out[race] = {"below": b}
+    return out or None
+
+
+def side_late(cfg: dict, specs: dict, keys: dict, side: int, train: bool):
+    """The late second mine's table for a side of play_one's game, as side_rule's hero rule: its spec's (a spec without
+    one: none); else the run's --late-expand (cfg) on an agent side of a training game, or on the current policy's side
+    of an evaluation game (a run trained with the rule plays its evaluation games and bursts with it); else None."""
+    if side in specs:
+        return specs[side].get("late_expand")
+    if cfg.get("late_expand") and (train or keys.get(side) == "current"):
+        return cfg["late_expand"]
+    return None
+
+
+def late_problems(table: dict | None, vocab: dict) -> list[str]:
+    """The late second mine's races whose hall (undead: the haunt) has no order class in the vocabulary: its cost on the
+    run's map unknown (lateexpand.hall_cost would take the real game's)."""
+    have = {(int(o), int(k)) for o, k in vocab["orders"]}
+    out = []
+    for race in sorted(table or {}):
+        c, kind = LATE_HALLS[race]
+        if (int.from_bytes(c.encode("latin-1"), "big"), kind) not in have:
+            out.append(f"late_expand {race}: no {c} order class in the vocabulary (the hall's cost)")
+    return out
+
+
 def side_classes(spec: dict, race: str) -> dict[str, float] | None:
     """A spec's class bias for a side of race `race` ({code: logit}; None: none)."""
     return (spec.get("classes") or {}).get(race)
@@ -207,7 +295,7 @@ def load(path, root: Path | None = None) -> dict:
     """A spec file (`path` as given: relative to the working directory) -> {"path", "name" (its stem), "base" or
     "router" (its checkpoints' paths resolved against `root`, default the repository), "hero_picks" (hero_picks' table or
     None), "bias" ({group: logit} or None), "classes" (class_table's {race: {code: logit}} or None), "build_first"
-    ({race: building code} or None)}. Raises ValueError on a spec that does not parse or fit (whether the checkpoints
+    ({race: building code} or None), "late_expand" (late_table's {race: {"below": share}} or None)}. Raises ValueError on a spec that does not parse or fit (whether the checkpoints
     are there and its codes in the vocabulary: problems)."""
     from .explore import GROUPS, LIMIT
     root = Path(root) if root is not None else paths.REPO_ROOT
@@ -228,7 +316,8 @@ def load(path, root: Path | None = None) -> dict:
     out = {"path": str(path), "name": p.stem, "base": None, "router": None,
            "hero_picks": hero_picks(raw.get("hero_picks")), "bias": None,
            "classes": class_table(raw.get("classes"), f"{path}: classes"),
-           "build_first": build_table(raw.get("build_first"), f"{path}: build_first")}
+           "build_first": build_table(raw.get("build_first"), f"{path}: build_first"),
+           "late_expand": late_table(raw.get("late_expand"), f"{path}: late_expand")}
     if "base" in raw:
         if not isinstance(raw["base"], str) or not raw["base"]:
             raise ValueError(f"{path}: \"base\" is a checkpoint's path")
@@ -344,11 +433,12 @@ def build_problems(table: dict | None, vocab: dict) -> list[str]:
 
 def problems(spec: dict, vocab: dict | None = None) -> list[str]:
     """What keeps a loaded spec from playing here: its checkpoints missing, its heroes, class-bias codes or build rule's
-    buildings not in the vocabulary."""
+    buildings not in the vocabulary, a late second mine's hall without an order class there."""
     out = [f"{spec['name']}: checkpoint {p} missing" for p in networks(spec) if not Path(p).is_file()]
     if vocab is not None:
         out += [f"{spec['name']}: {x}" for x in pick_problems(spec.get("hero_picks"), vocab)
-                + class_problems(spec.get("classes"), vocab) + build_problems(spec.get("build_first"), vocab)]
+                + class_problems(spec.get("classes"), vocab) + build_problems(spec.get("build_first"), vocab)
+                + late_problems(spec.get("late_expand"), vocab)]
     return out
 
 

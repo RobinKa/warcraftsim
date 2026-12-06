@@ -40,7 +40,8 @@ current policy's sides play the spec. Its ratings name: "spec avg <the file's st
 (docs/specs/ holds these three.)
 
 The hero rule (selfplay --hero-picks; the worker gives run.json's to the current policy's sides): a CURRENT checkpoint of
-another run than SOURCE_RUN plays its own run's rule, not SOURCE_RUN's (current_rule; a spec its own).
+another run than SOURCE_RUN plays its own run's rule, not SOURCE_RUN's (current_rule; a spec its own). The late second
+mine (selfplay --late-expand) the same way.
 
 --runs DIR: the runs folder (default runs; a dry run into a temporary folder holding a copy of SOURCE_RUN's files).
 """
@@ -108,7 +109,8 @@ def _rule(v):
     return None if v in (None, "", "None", {}) else v
 
 
-def current_rule(cur: str, src: str, config: dict, runs: Path) -> tuple[object, str | None]:
+def current_rule(cur: str, src: str, config: dict, runs: Path, key: str = "hero_picks",
+                 what: str = "hero rule") -> tuple[object, str | None]:
     """The hero rule (selfplay --hero-picks) the burst's current policy is to play its sides with. The evaluation worker
     gives the copied config's rule to the sides of "current" (policyspec.side_rule), so a checkpoint from another run
     than SOURCE_RUN played SOURCE_RUN's rule, under the checkpoint's own ratings name: 269's EMA as the current of a burst
@@ -116,9 +118,10 @@ def current_rule(cur: str, src: str, config: dict, runs: Path) -> tuple[object, 
     would have played with the rule it was never trained with, and 291's EMA in a burst of a run without one without the
     rule it was trained with, its games rated alike. A checkpoint under RUNS/<run>/ plays its own run's rule (its
     run.json); a spec its own (policyspec.side_specs, before the config's); anything else SOURCE_RUN's, said.
-    -> (config["hero_picks"]'s value, None to leave it out; a note to print, or None)."""
+    `key`, `what`: the config's key and its name in the notes (the late second mine: "late_expand", policyspec.side_late
+    the same way). -> (config[key]'s value, None to leave it out; a note to print, or None)."""
     from warcraftsim.fullgame import policyspec
-    have = _rule(config.get("hero_picks"))
+    have = _rule(config.get(key))
     if policyspec.is_spec(cur):
         return have, None
     try:
@@ -130,11 +133,11 @@ def current_rule(cur: str, src: str, config: dict, runs: Path) -> tuple[object, 
         return have, None
     meta = Path(runs) / run / "run.json" if run else None
     if meta is None or not meta.exists():
-        return have, (f"hero rule: the current is no run's checkpoint: it plays {src}'s rule ({have})" if have else None)
-    own = _rule((json.loads(meta.read_text()).get("config") or {}).get("hero_picks"))
+        return have, (f"{what}: the current is no run's checkpoint: it plays {src}'s rule ({have})" if have else None)
+    own = _rule((json.loads(meta.read_text()).get("config") or {}).get(key))
     if own == have:
         return have, None
-    return own, (f"hero rule: the current plays its own run's ({run}: {own}), not {src}'s ({have})")
+    return own, (f"{what}: the current plays its own run's ({run}: {own}), not {src}'s ({have})")
 
 
 def main(argv: list[str]) -> int:
@@ -187,13 +190,14 @@ def main(argv: list[str]) -> int:
         c["current_spec"] = cur
     dest = Path(ck).name if Path(ck).stem.isdigit() else f"{0:015d}1.pt"  # (the worker reads <steps>.pt only)
     shutil.copy(ck, d / "checkpoints" / dest)
-    rule, note = current_rule(cur, a.src, c, a.runs)  # (a checkpoint of another run: its own run's hero rule)
-    if rule is None:
-        c.pop("hero_picks", None)
-    else:
-        c["hero_picks"] = rule
-    if note:
-        print(note)
+    for key, what in (("hero_picks", "hero rule"), ("late_expand", "late expand")):  # (a checkpoint of another run: its
+        rule, note = current_rule(cur, a.src, c, a.runs, key, what)                  # own run's rules)
+        if rule is None:
+            c.pop(key, None)
+        else:
+            c[key] = rule
+        if note:
+            print(note)
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs=f"{a.vs_share:g}", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)

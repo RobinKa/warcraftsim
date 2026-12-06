@@ -1,0 +1,4 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "late_expand": {"below": 0.3},
+ "note": "The control (291's EMA with its hero rule) plus the late second mine at play time (fable-review-2026-12-05.md, R1; lateexpand.py): once a side's main mine holds under 30% of a full one (minute ~17-19), its base is safe and its bank covers the hall, the harness takes its natural (the army clears the camp under the teacher's checks, the hall at people's spot, the dry main's gold workers moved over). Once a game, no labels, no reserve. Read in the burst: the direct score, 22+ minute games, the ties of the undead cells, and the rows' late_expand (scripts/ops.py burst's line)"}

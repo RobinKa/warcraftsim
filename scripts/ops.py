@@ -35,6 +35,7 @@ import os
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -575,6 +576,34 @@ def hero_rule_line(rs: list[dict]) -> str | None:
     return f"hero rule: {n} sides, {made} made a hero, the table's first in {ok}" if n else None
 
 
+def late_expand_line(rs: list[dict]) -> str | None:
+    """The late second mine's sides in a burst's rows (their "late_expand", fullgame/lateexpand.py): how many sides had
+    the rule, how many it fired for (asked) and at what game minute (median), how many cleared the camp with the army,
+    started and finished the hall (its median minute), and for those with the hall done the median workers moved and
+    gold gathered from the second mine. None: no such side."""
+    n = 0
+    asked, started, done, moved, gold = [], [], [], [], []
+    camp = 0
+    for r in rs:
+        for v in (r.get("late_expand") or {}).values():
+            n += 1
+            if v.get("asked") is not None:
+                asked.append(v["asked"] / 60.0)
+            camp += bool(v.get("camp_cleared"))
+            if v.get("hall_started") is not None:
+                started.append(v["hall_started"])
+            if v.get("hall_done") is not None:
+                done.append(v["hall_done"] / 60.0)
+                moved.append(v.get("workers_moved") or 0)
+                gold.append(v.get("gold_second") or 0)
+    if not n:
+        return None
+    med = lambda xs, f="{:.1f}": f.format(statistics.median(xs)) if xs else "-"  # noqa: E731
+    return (f"late expand: {n} sides, asked {len(asked)} (median minute {med(asked)}), camp cleared by the army "
+            f"{camp}, hall started {len(started)}, done {len(done)} (median minute {med(done)}); with the hall done: "
+            f"workers moved {med(moved, '{:g}')}, gold from the second mine {med(gold, '{:,.0f}')} (medians)")
+
+
 def cmd_burst(a) -> int:
     root, name = a.root, a.burst
     bd = root / "runs" / name
@@ -620,6 +649,8 @@ def cmd_burst(a) -> int:
         for x in race_lines(rs, current, evals, nw):
             print(x)
         if (x := hero_rule_line(rs)) is not None:
+            print(x)
+        if (x := late_expand_line(rs)) is not None:
             print(x)
         print("long games (>15 min) vs untaxed insane: n tier research workers won")
         for p, v in t.items():

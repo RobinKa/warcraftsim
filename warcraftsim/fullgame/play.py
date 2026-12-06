@@ -233,6 +233,9 @@ class BCAgent:
             self.__dict__.setdefault("order_results", {})
             self.__dict__.setdefault("refused_ctx", [])
             return
+        rule = self.view.__dict__.get("late_expand")
+        if rule is not None:  # (the late second mine: its hall refused, its workers moved; lateexpand.py)
+            rule.results(cmds, results)
         self.view.record_orders((c.unit, c.order, 0) for c, ok in zip(cmds, results)
                                 if ok and isinstance(c, ImmediateOrder))
         # each unit's last order and its target (features.A_LAST), as the recorded orders give them
@@ -365,8 +368,8 @@ class BCAgent:
         # money not kept; its full price had been, audit 11)
         self.view.hiring_heroes = frozenset(hiring.values())  # counts as a hero: the masks' hero count, audit 10)
         st = self.view.step(rows, me, events, t, opp)
-        self._watch_heroes(rows, obs.events, getattr(obs, "game_time", t * self.view.step_seconds))  # (the episode
-        # row's hero deaths: logging only)
+        self.now = getattr(obs, "game_time", t * self.view.step_seconds)  # (the game second: lateexpand's times)
+        self._watch_heroes(rows, obs.events, self.now)  # (the episode row's hero deaths: logging only)
         # the workers busy with a building order (features.building), and since when (the view's own entities' workers
         # on a building order, repairing, and its frames, when featnative made them: View._marks)
         # (a human builder's current order while it constructs is "repair", not the building's: recorded games, 9,464 of
@@ -479,6 +482,14 @@ class BCAgent:
         gold_added: dict[int, int] = {}  # View.step's; human and orc only. The step's gold orders sent, by mine)
         escape = self._escapes() if fx.HERO_ESCAPE else None  # (--econ-masks bit 1024: hero -> its town portal's use)
         camps = self.view.__dict__.get("creeps_known") if fx.CAMP_MASK else None  # (--econ-masks bit 2048: View.step's)
+        # the late second mine (a policy spec's "late_expand", selfplay --late-expand; lateexpand.py): its orders of the
+        # step (appended below, after the policy's), the hall's cost taken from the step's budget first; its units
+        # (the camp's group, the builder, the workers it moves) get none of the policy's orders while it holds them;
+        # once the hall is done a harvest pointed at the dry main goes to the new mine while that has room
+        rule = self.view.__dict__.get("late_expand")
+        rule_out = rule.step(self, budget, costs) if rule is not None and getattr(self, "rows", None) is not None else ()
+        held = rule.held if rule is not None else None
+        moved = rule.moved_to if rule is not None else None
         for i in np.flatnonzero(np.asarray(order[:n])).tolist():  # (the units given an order: most are given none)
             c = int(order[i])
             oid, kind = self.orders[c]
@@ -490,10 +501,17 @@ class BCAgent:
             unit = int(sel[i, fx.C_ID])
             if escape and unit in escape:  # (--econ-masks bit 1024: the hero reads its town portal instead, below)
                 continue
+            if held and unit in held:  # (the late second mine's units: its order instead, below)
+                rule.held_orders += 1
+                continue
             same = True  # (gold from another mine than its own: a transfer, not redundant)
             gold_mine = None
             if res == "gold" and kind == fx.UNIT:
                 gold_mine = mine = self._mine(sel, int(tgt[i]), i)  # (its own mine looked for only when it has none)
+                if (moved is not None and oid == fx.HARVEST and mine is not None and mine == moved[0]
+                        and rule.room(self, sel, gold, gold_added, unit)):  # (the dry main's: the new mine, lateexpand)
+                    gold_mine = mine = moved[1]
+                    rule.rewritten += 1
                 same = mine is None or mine == (self.view.mine_of[unit] if unit in self.view.mine_of else self._mine(sel, -1, i))
             current = int(sel[i, fx.C_ORDER])
             if current == fx.SMART and int(sel[i, fx.C_TYPE]) == WISP and self._at_own_mine(sel, i):  # (a wisp
@@ -739,6 +757,11 @@ class BCAgent:
                 self.sent_resources += [None] * (len(out) - len(self.sent_resources))
                 out += guard
                 self.sent_resources += ["lumber"] * len(guard)
+        if rule_out:  # (the late second mine's orders: after the policy's, so a unit it takes is taken; before a town
+            self.sent_resources += [None] * (len(out) - len(self.sent_resources))  # portal escape, which then wins)
+            for c, res in rule_out:
+                out.append(c)
+                self.sent_resources.append(res)  # (a worker it moves: the view's gold worker of the new mine, accepted())
         if fx.MACROS and fx.RACES[self.view.races[self.player]] == "nightelf" and getattr(self, "rows", None) is not None:
             out += self._entangle(self.rows)  # (--macros: the expansion's mine; the policy has no entangle order)
         if fx.MACROS >= 3 and getattr(self, "rows", None) is not None:
