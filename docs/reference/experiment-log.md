@@ -3516,3 +3516,5 @@ burst-301 interim (14:43, 57 min, 929 rows): 301's EMA (z-share 0.25) scores **0
 `fgself-302` at 21.1M (17:09): 3,224 steps/s, kl 0.0008, ema_dist 0.0041, finite; box active. Disk 51 GB (steady since 16:21), RAM 8 GB available. burst-302 at 26.9M ~17:40.
 
 `fgself-302` (null fork) reached 26.97M at 17:41; **burst-302** started (worker 329245, verified, 1.5 h, sharp vs spec 291ema-heropick2). Interim (15 min, 239 rows): 0.506 ±0.037 (1 SE, 168 h2h), early. Waiter 55848 waits on 329245, then burst-aa (5 h).
+
+burst-302 interim (18:45, 63 min, 1,002 rows): **the null fork scores 0.449 ±0.017** (1 SE, 744 h2h) against the control: **-36 ±12**, below the forks' average (0.4855 ±0.006); pooled 1,896 ±15 vs 1,924 ±9; vs insane level (0.948 / 0.941), long games vs insane 0.78 vs 0.64. If it holds: 27M more of the unchanged recipe moves the EMA *down* against its start, and the tested changes (-10 to -15) were no worse than the null, some better (299's act-EMA 7M at 0.500, +0.05 over the null). Already ~2 SE from the forks' average: no extension; burst-aa follows as planned (~19:15).
