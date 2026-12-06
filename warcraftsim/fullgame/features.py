@@ -2857,10 +2857,11 @@ class View:
                                                          else dead[:, [C_ID, C_TYPE]].tolist(),
                                                          done_types if fast else rows[built & (fl & CONSTRUCTING == 0), C_TYPE],
                                                          fu, fc))
-            kept = [r for r in (self.reserve, hire, rv) if r is not None]
+            late = self.__dict__.get("late_kept")  # (the late second mine's hall while its army takes the camp,
+            kept = [r for r in (self.reserve, hire, rv, late) if r is not None]  # lateexpand.LateExpand.step)
             avail = featnative.afford(c, gold, lumber, fu, fc, kept, self) if fast else None
             if avail is None:
-                avail = affordable(c, gold, lumber, fu, fc, self.reserve, hire, (rv,))
+                avail = affordable(c, gold, lumber, fu, fc, self.reserve, hire, (rv, late))
             if enc.tech:  # (--tech-mask)
                 self.t_now = t
                 avail &= (self.tech_allowed(rows, done_types=done_types, hero_types=hero_types,

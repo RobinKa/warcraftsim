@@ -191,13 +191,26 @@ def test_side_late_follows_the_spec_and_the_run():
 
 # ---- the trigger ------------------------------------------------------------------------------------------------------
 
+CX, CY = float(NAT[0] + 150), float(NAT[1] + 300)  # (the camp's middle: its two creeps')
+GROUP = ARMY + [HERO]  # (the rows' order)
+RAID = _unit(190, 1, -5000, 2700, "ogru", vis=1)  # (an enemy army unit side 0 sees, by its hall)
+
+
+def _moved(rows: np.ndarray, ids, dx: float, dy: float) -> np.ndarray:
+    rows = rows.copy()
+    sel = np.isin(rows[:, fx.C_ID], list(ids))
+    rows[sel, fx.C_X] += dx
+    rows[sel, fx.C_Y] += dy
+    return rows
+
+
 def test_the_trigger_at_the_share_of_a_full_mine(natural_path):
     rule, bot = LateExpand(0, "human", 0.3), Bot()
-    assert _look(rule, bot, _rows(main=3800)) == [] and rule.asked is None  # (3,800 of 12,500: above 30%)
+    assert _look(rule, bot, _rows(main=3800)) == [] and rule.asked is None and rule.low_at is None  # (3,800: above 30%)
     out = _look(rule, bot, _rows(main=3700))
-    assert rule.asked == bot.now and rule.main_left == 3700 and rule.camp is True
+    assert rule.asked == rule.low_at == bot.now and rule.main_left == 3700 and rule.camp is True
     assert rule.main == (MAIN_ID, float(MAIN[0]), float(MAIN[1])) and rule.nat == (NAT_ID, float(NAT[0]), float(NAT[1]))
-    assert out and all(isinstance(c, PointOrder) and c.order == ATTACK for c in out)  # (the camp first)
+    assert _by_unit(out) == [PointOrder(u, ATTACK, CX, CY) for u in GROUP]  # (the camp first)
     # on a map with half mines (echofast2's): its own full mine
     half, hb = LateExpand(0, "human", 0.3, mine_full=6250.0), Bot()
     assert _look(half, hb, _rows(main=1900)) == [] and half.asked is None
@@ -208,14 +221,31 @@ def test_the_trigger_at_the_share_of_a_full_mine(natural_path):
     assert gone.asked is not None and gone.main_left == 0.0 and gone.main == (None, START[0], START[1])
 
 
+def test_a_haunted_or_entangled_mine_before_the_plain_one_under_it():
+    """A haunting or an entangling leaves the plain mine hidden under it with its gold of then (engine-notes): the main's
+    gold and id, and the natural's new mine, are the haunted or entangled one's (burst-aa took the plain one)."""
+    stale = _unit(52, 15, *MAIN, "ngol", S, res=12500)
+    for race in ("undead", "nightelf"):
+        rows = _rows(race, extra=[stale])
+        assert int(le.main_mine(rows, START)[fx.C_ID]) == MAIN_ID and le.mine_gold(rows, *MAIN) == 3000.0
+        rows = _rows(race, extra=[stale])[::-1]  # (whatever the rows' order)
+        assert int(le.main_mine(rows, START)[fx.C_ID]) == MAIN_ID
+        rule = LateExpand(0, race, 0.3)
+        _look(rule, Bot(), _rows(race, extra=[stale]))
+        assert rule.asked is not None and rule.main_left == 3000 and rule.main[0] == MAIN_ID
+    held = _rows("undead", extra=[stale])
+    held[held[:, fx.C_ID] == MAIN_ID, fx.C_RESOURCE] = 0  # (a haunted mine that reads no gold: the plain one's)
+    assert le.mine_gold(held, *MAIN) == 12500.0
+    assert le.mine_gold(_rows(), *NAT) == 12500.0 and le.mine_gold(_rows(drop=(NAT_ID,)), *NAT) == 0.0
+
+
 def test_the_trigger_waits_for_a_safe_base_the_bank_and_a_worker():
     def asked(rows, bot=None, race="human"):
         rule = LateExpand(0, race, 0.3)
         _look(rule, bot or Bot(), rows)
         return rule.asked is not None
     assert asked(_rows())
-    raid = [_unit(190, 1, -5000, 2700, "ogru", vis=1)]  # (an enemy army unit it sees near its hall)
-    assert not asked(_rows(extra=raid))
+    assert not asked(_rows(extra=[RAID]))
     assert asked(_rows(extra=[_unit(190, 1, -5000, 2700, "ogru", vis=2)]))  # (one it does not see: safe)
     assert asked(_rows(extra=[_unit(190, 1, -5000, 2700, "opeo", W, vis=1)]))  # (a worker: no attack)
     assert not asked(_rows(), Bot(gold=380)) and not asked(_rows(), Bot(lumber=200))  # (the hall: 385 and 205)
@@ -231,6 +261,24 @@ def test_the_trigger_waits_for_a_safe_base_the_bank_and_a_worker():
     assert not asked(_rows(race="undead", nat_type="ugol"), Bot(), "undead")  # (a haunted natural: none to haunt)
 
 
+def test_with_the_camp_standing_only_a_group_clearly_stronger_and_out_of_a_fight():
+    def asked(rows):
+        rule = LateExpand(0, "human", 0.3)
+        out = _look(rule, Bot(), rows)
+        assert (rule.asked is not None) == bool(out) and (rule.low_at is not None)
+        return rule.asked is not None
+    assert asked(_rows())
+    assert not asked(_rows(drop=ARMY))  # (a hero alone)
+    assert not asked(_rows(drop=ARMY[2:]))  # (a hero and two: under CAMP_MARGIN times the camp)
+    assert not asked(_rows(hero_hp=260))  # (a hero at 58%: under teacher.CREEP_HP)
+    assert not asked(_rows(drop=(HERO,)))  # (no hero)
+    assert asked(_rows(hero_hp=280))
+    far = _moved(_rows(), GROUP, 3000, -300)  # (the group out in the field, the base far behind it)
+    assert asked(far)
+    assert not asked(np.concatenate([far, [_unit(191, 1, -1800, 1000, "ogru", vis=1)]]))  # (in a fight there)
+    assert asked(_rows(camp=False, drop=(HERO, *ARMY)))  # (no camp: no army needed)
+
+
 def test_a_natural_taken_by_the_side_itself_or_the_other():
     rule, bot = LateExpand(0, "human", 0.3), Bot()
     mine = _rows(extra=[_unit(70, 0, *SPOT, "htow", S)])
@@ -241,44 +289,75 @@ def test_a_natural_taken_by_the_side_itself_or_the_other():
     theirs = _rows(extra=[_unit(70, 1, *SPOT, "ogre", S)])
     assert _look(other, bot, theirs) == [] and other.asked is None and other.had is None  # (the other side's: waits)
     assert _look(other, bot, _rows()) and other.asked is not None
+    # a frame of its own going up there (the policy's, which the camp kills 2 s later in burst-aa): it waits, no hall
+    frame = LateExpand(0, "human", 0.3)
+    assert _look(frame, bot, _rows(extra=[_unit(70, 0, *SPOT, "htow", S | fx.CONSTRUCTING)])) == []
+    assert frame.asked is None and frame.had is None and frame.hall_started is None
+    assert _look(frame, bot, _rows()) and frame.asked is not None and frame.hall is None
 
 
-# ---- the camp, the hall, the workers ------------------------------------------------------------------------------
+# ---- the camp ---------------------------------------------------------------------------------------------------------
 
-def test_the_camp_first_under_the_teachers_checks(natural_path):
+def test_the_camp_the_group_held_and_the_money_kept(natural_path):
     rule, bot = LateExpand(0, "human", 0.3), Bot()
-    out = _look(rule, bot, _rows())
-    cx, cy = float(NAT[0] + 150), float(NAT[1] + 300)
-    assert out == [PointOrder(u, ATTACK, cx, cy) for u in [HERO] + ARMY]  # (the hero and the army near it)
-    assert rule.held == frozenset([HERO] + ARMY) and rule.camp_orders == 7 and rule.camp_first == bot.now
-    assert _look(rule, bot, _rows(), dt=1) == [] and rule.held == frozenset([HERO] + ARMY)  # (between looks: held)
-    # attack-moving there already: not again (a repeat restarts the swing), still held
-    assert _look(rule, bot, _rows(army_order=ATTACK)) == [] and rule.held == frozenset([HERO] + ARMY)
-    # a unit that stopped: again
+    budget = [1000, 500]
+    out = _look(rule, bot, _rows(), budget)
+    assert _by_unit(out) == [PointOrder(u, ATTACK, CX, CY) for u in GROUP]  # (the hero and the army near it)
+    assert rule.held == frozenset(GROUP) and rule.camp_orders == 7 and rule.camp_first == bot.now and rule.camp_tries == 1
+    assert budget == [615, 295] and bot.view.late_kept == (0, 385, 205)  # (the hall's money kept from the policy)
+    budget = [700, 400]  # (between looks: held, the money kept)
+    assert _look(rule, bot, _rows(), budget, dt=1) == [] and rule.held == frozenset(GROUP) and budget == [315, 195]
+    # attack-moving there: not again (a repeat restarts the swing); stopped: again only RESEND seconds after the last
+    assert _look(rule, bot, _rows(army_order=ATTACK)) == [] and rule.held == frozenset(GROUP)
     stopped = _rows(army_order=ATTACK)
     stopped[stopped[:, fx.C_ID] == ARMY[0], fx.C_ORDER] = 0
-    assert _look(rule, bot, stopped) == [PointOrder(ARMY[0], ATTACK, cx, cy)]
-    # a hurt hero, the base attacked, a weak group: released to the policy, nothing sent; back when the checks hold
-    for rows in (_rows(hero_hp=200), _rows(extra=[_unit(190, 1, -5000, 2700, "ogru", vis=1)]),
-                 _rows(drop=ARMY[1:])):
-        assert _look(rule, bot, rows) == [] and rule.held == frozenset()
-    assert len(_look(rule, bot, _rows())) == 7 and rule.camp_orders == 15
-    # the camp falls: cleared by the army; the hall's order then
-    out = _look(rule, bot, _rows(camp=False))
-    assert rule.camp_cleared and out == [Build(IDLE, code("htow"), *SPOT)]
+    assert _look(rule, bot, stopped) == []
+    assert _look(rule, bot, stopped, dt=2 * int(le.RESEND)) == [PointOrder(ARMY[0], ATTACK, CX, CY)]
+    # the group fixed: a unit far behind it stays held; one that joins later is the policy's
+    behind = np.concatenate([_moved(_rows(army_order=ATTACK), [ARMY[5]], -3000, 0),
+                             [_unit(36, 0, -4800, 2600, "hfoo")]])
+    assert _look(rule, bot, behind) == [] and rule.held == frozenset(GROUP)
+    # the camp falls: cleared by the army, the hall's order at once from the kept money (taken once)
+    budget = [1000, 500]
+    out = _look(rule, bot, _rows(camp=False), budget)
+    assert rule.camp_cleared and rule.camp_end == "cleared" and out == [Build(IDLE, code("htow"), *SPOT)]
+    assert budget == [615, 295] and not rule.keeping and bot.view.late_kept is None and rule.held == frozenset({IDLE})
+    r = rule.report()
+    assert r["camp_tries"] == 1 and r["camp_orders"] == 8 and r["camp_end"] == "cleared" and r["hall_orders"] == 1
+    assert r["held_s"] == r["kept_s"] == pytest.approx(rule._last_now - rule.camp_first)
 
 
-def test_the_camp_window_and_a_camp_it_never_fought():
+@pytest.mark.parametrize("why", ["hero", "base", "weak", "time", "taken", "enemy"])
+def test_a_try_given_up(why):
+    rule, bot = LateExpand(0, "human", 0.3), Bot()
+    far = lambda rows: _moved(rows, GROUP, 3000, -300)  # noqa: E731  (the group in the field, the base far behind)
+    start = far(_rows()) if why == "enemy" else _rows()
+    assert len(_look(rule, bot, start, [1000, 500])) == 7 and rule.keeping
+    rows, dt = {"hero": (_rows(hero_hp=120), le.LOOK), "base": (_rows(extra=[RAID]), le.LOOK),
+                "weak": (_rows(drop=ARMY), le.LOOK), "time": (_rows(), 2 * int(le.CAMP_WINDOW) + 2),
+                "taken": (_rows(extra=[_unit(70, 1, *SPOT, "ogre", S | fx.CONSTRUCTING)]), le.LOOK),
+                "enemy": (np.concatenate([far(_rows()), [_unit(191, 1, -1800, 1000, "ogru", vis=1)]]), le.LOOK)}[why]
+    budget = [1000, 500]
+    assert _look(rule, bot, rows, budget, dt=dt) == [] and rule.camp_end == why
+    assert rule.held == frozenset() and not rule.keeping and budget == [1000, 500] and bot.view.late_kept is None
+    assert rule.retry_at == bot.now + le.RETRY_AFTER and rule.report()["camp_end"] == why
+
+
+def test_two_tries_a_game_then_the_camp_must_fall_otherwise():
     rule, bot = LateExpand(0, "human", 0.3), Bot()
     assert len(_look(rule, bot, _rows())) == 7
-    assert _look(rule, bot, _rows(), dt=int(2 * le.CAMP_WINDOW) + 2) == [] and rule.camp_over  # (past the window)
-    assert _look(rule, bot, _rows()) == [] and rule.held == frozenset()  # (never again)
-    out = _look(rule, bot, _rows(camp=False))  # (the camp falls otherwise: not the army's)
-    assert out == [Build(IDLE, code("htow"), *SPOT)] and not rule.camp_cleared
-    weak = LateExpand(0, "human", 0.3)  # (a group too weak for the camp: it waits, nothing sent)
-    assert _look(weak, Bot(), _rows(drop=ARMY)) == [] and weak.asked is not None and weak.camp_first is None
-    assert weak.report()["camp"] is True and weak.report()["camp_cleared"] is False
+    assert _look(rule, bot, _rows(hero_hp=120)) == [] and rule.camp_end == "hero"
+    assert _look(rule, bot, _rows(), dt=2 * int(le.RETRY_AFTER) - 8) == [] and rule.camp_tries == 1  # (not yet)
+    assert len(_look(rule, bot, _rows(), dt=8)) == 7 and rule.camp_tries == 2 and rule.keeping
+    asked = rule.asked
+    assert _look(rule, bot, _rows(), dt=2 * int(le.CAMP_WINDOW) + 2) == [] and rule.camp_end == "time"
+    assert _look(rule, bot, _rows(), dt=2 * int(le.RETRY_AFTER) + 2) == [] and rule.camp_tries == 2  # (no third)
+    assert rule.held == frozenset() and not rule.keeping and rule.asked == asked
+    out = _look(rule, bot, _rows(camp=False))  # (the camp falls otherwise: not the army's; the hall from the bank)
+    assert out == [Build(IDLE, code("htow"), *SPOT)] and not rule.camp_cleared and rule.camp_orders == 14
 
+
+# ---- the hall -------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("race", ["human", "orc", "undead", "nightelf"])
 def test_the_hall_by_race(race, natural_path):
@@ -290,8 +369,8 @@ def test_the_hall_by_race(race, natural_path):
     if race == "undead":
         assert out == [TargetOrder(IDLE, HAUNT, NAT_ID)]  # (an acolyte haunts the mine)
     else:
-        assert out == [Build(IDLE, code(KIT[race][0] if race != "undead" else "ugol"), *SPOT)]
-    assert rule.held == frozenset({IDLE}) and rule.hall_orders == 1 and rule.camp is False
+        assert out == [Build(IDLE, code(KIT[race][0]), *SPOT)]
+    assert rule.held == frozenset({IDLE}) and rule.hall_orders == 1 and rule.camp is False and not rule.keeping
 
 
 def test_the_builder_and_the_steps_money():
@@ -300,15 +379,27 @@ def test_the_builder_and_the_steps_money():
     assert _look(rule, bot, _rows(camp=False)) == [Build(CHOPPER, code("htow"), *SPOT)]  # (then a chopper)
     rule, bot = LateExpand(0, "human", 0.3), Bot()
     assert _look(rule, bot, _rows(camp=False, drop=(IDLE, CHOPPER))) == [Build(GOLD_WORKERS[0], code("htow"), *SPOT)]
-    # the policy's orders of the step spent the money: the hall waits (no reserve), the trigger already fired
+    # no camp: nothing kept; the policy's orders of the step spent the money: the hall waits for a bank that covers it
     rule, bot = LateExpand(0, "human", 0.3), Bot()
-    assert _look(rule, bot, _rows(camp=False), [300, 500]) == [] and rule.asked is not None and rule.hall_orders == 0
+    budget = [300, 500]
+    assert _look(rule, bot, _rows(camp=False), budget) == [] and rule.asked is not None and rule.hall_orders == 0
+    assert budget == [300, 500] and not rule.keeping
     assert _look(rule, bot, _rows(camp=False), [400, 500]) == [Build(IDLE, code("htow"), *SPOT)]
     # the encoder's cost table (the map's): the order class's cost
     rule, bot = LateExpand(0, "human", 0.3), Bot()
     bot.enc = NS(costs=np.asarray([[0, 0, 0], [190, 100, 0]]), expand_via={"human": 1})
     budget = [1000, 500]
     assert _look(rule, bot, _rows(camp=False), budget) and budget == [810, 400]
+
+
+def test_the_money_after_the_camp_is_kept_a_short_while_at_most():
+    rule, bot = LateExpand(0, "human", 0.3), Bot()
+    assert len(_look(rule, bot, _rows())) == 7
+    nobody = dict(camp=False, drop=(*GOLD_WORKERS, IDLE, CHOPPER))  # (no worker to build it just then)
+    assert _look(rule, bot, _rows(**nobody)) == [] and rule.camp_cleared and rule.keeping
+    assert _look(rule, bot, _rows(**nobody), dt=2 * int(le.HALL_HOLD) - 2) == [] and rule.keeping
+    assert _look(rule, bot, _rows(**nobody), dt=4) == [] and not rule.keeping  # (HALL_HOLD over: the money free)
+    assert _look(rule, bot, _rows(camp=False)) == [Build(IDLE, code("htow"), *SPOT)]  # (the bank again)
 
 
 def test_once_a_game_the_hall_then_the_workers(natural_path):
@@ -337,12 +428,45 @@ def test_once_a_game_the_hall_then_the_workers(natural_path):
     r = rule.report()
     assert r["asked"] is not None and r["camp"] is False and r["hall_orders"] == 1 and r["workers_moved"] == 5
     assert r["hall_started"] is not None and r["hall_done"] is not None and r["gold_second"] == 1500
+    assert r["camp_tries"] == 0 and r["held_s"] == 0 and r["kept_s"] == 0
     # never again: a second ask, a second hall
     assert rule.asked == r["asked"] and rule.hall_orders == 1
     # the hall falls: lost, no more rewrite, the rule done
     _look(rule, bot, _rows(camp=False, nat=10500), dt=le.LATE_LOOK)
-    assert rule.hall_lost is not None and rule.moved_to is None and rule.done
+    assert rule.hall_lost is not None and rule.moved_to is None and rule.done and rule.report()["gold_second"] == 2000
     assert _look(rule, bot, _rows(camp=False), dt=le.LATE_LOOK) == [] and rule.report()["hall_lost"] == rule.hall_lost
+
+
+def test_only_the_rules_own_hall_counts():
+    """burst-aa: hall_started with no hall order of the rule's, then lost 2 s later (a frame of the policy's at the
+    natural, killed by the camp). The rule's hall is one of the race's type near the spot that was not there at its order."""
+    rule, bot = LateExpand(0, "human", 0.3), Bot()
+    beside = _unit(75, 0, SPOT[0], SPOT[1] + 300, "htow", S | fx.CONSTRUCTING)  # (the policy's, 1,100 from the mine)
+    out = _look(rule, bot, _rows(camp=False, extra=[beside]))
+    assert out == [Build(IDLE, code("htow"), *SPOT)] and rule._pre == {75}
+    rule.results(out, [True])
+    assert _look(rule, bot, _rows(camp=False, extra=[beside])) == [] and rule.hall is None and rule.hall_started is None
+    assert _look(rule, bot, _rows(camp=False)) == [] and rule.hall is None and rule.hall_lost is None  # (it fell)
+    keep = _unit(76, 0, *SPOT, "hkee", S)  # (another type: not the rule's)
+    assert _look(rule, bot, _rows(camp=False, extra=[keep])) == [] and rule.hall is None
+    mine = _unit(77, 0, SPOT[0] + 200, SPOT[1], "htow", S | fx.CONSTRUCTING)  # (placed off the spot by the harness)
+    assert _look(rule, bot, _rows(camp=False, extra=[mine])) == [] and rule.hall == 77 and rule.hall_started == bot.now
+
+
+def test_a_hall_of_the_policys_own_after_the_ask_gets_the_workers():
+    """burst-aa: undead sides haunted the natural themselves as the rule's army cleared its camp (no order of the
+    rule's): the workers' step serves that mine, reported apart from the rule's own hall."""
+    rule, bot = LateExpand(0, "undead", 0.3), Bot()
+    assert len(_look(rule, bot, _rows("undead"))) == 7
+    stale = _unit(NAT_ID, 15, *NAT, "ngol", S, res=12500)
+    rows = lambda h: _rows("undead", camp=False, drop=(NAT_ID,), extra=[stale, h])  # noqa: E731
+    frame = _unit(71, 0, *NAT, "ugol", S | fx.CONSTRUCTING, res=12500)
+    assert _look(rule, bot, rows(frame)) == [] and rule.camp_cleared and rule.hall is None and rule.hall_orders == 0
+    out = _look(rule, bot, rows(_unit(71, 0, *NAT, "ugol", S, res=12500)))
+    assert rule.hall == 71 and rule.adopted and not rule.keeping and bot.view.late_kept is None
+    assert _by_unit(out) == [TargetOrder(u, HARVEST, 71) for u in GOLD_WORKERS]
+    r = rule.report()
+    assert r["policy_hall"] == bot.now and r["hall_done"] is None and r["hall_started"] is None and r["hall_orders"] == 0
 
 
 def test_a_refused_hall_is_tried_again_three_times_at_most():
@@ -351,7 +475,7 @@ def test_a_refused_hall_is_tried_again_three_times_at_most():
         out = _look(rule, bot, _rows(camp=False))
         assert out == [Build(IDLE, code("htow"), *SPOT)]
         rule.results(out, [False])
-    assert _look(rule, bot, _rows(camp=False)) == [] and rule.hall_orders == 3 and rule.hall_refused == 3
+    assert _look(rule, bot, _rows(camp=False)) == [] and rule.hall_orders == 3 and rule.hall_refused == 3 and rule.done
     # one taken whose frame never came (the builder killed): again after HALL_WAIT
     rule, bot = LateExpand(0, "human", 0.3), Bot()
     rule.results(_look(rule, bot, _rows(camp=False)), [True])
@@ -359,28 +483,46 @@ def test_a_refused_hall_is_tried_again_three_times_at_most():
     assert _look(rule, bot, _rows(camp=False), dt=8) == [Build(IDLE, code("htow"), *SPOT)] and rule.hall_orders == 2
 
 
+# ---- the new mine and its workers ----------------------------------------------------------------------------------
+
 def test_undead_haunts_and_moves_its_acolytes():
+    """burst-aa: three undead halls done, no worker moved and no gold: the plain mine hidden under the haunted one was
+    taken for the new mine (no undead acolyte mines it), and under the main's too."""
+    stale_main, stale_nat = _unit(52, 15, *MAIN, "ngol", S, res=12500), _unit(NAT_ID, 15, *NAT, "ngol", S, res=12500)
     rule, bot = LateExpand(0, "undead", 0.3), Bot()
-    assert _look(rule, bot, _rows("undead", camp=False)) == [TargetOrder(IDLE, HAUNT, NAT_ID)]
+    assert _look(rule, bot, _rows("undead", camp=False, extra=[stale_main])) == [TargetOrder(IDLE, HAUNT, NAT_ID)]
+    assert rule.main[0] == MAIN_ID
     haunted = _unit(71, 0, *NAT, "ugol", S | fx.CONSTRUCTING, res=12500)
-    assert _look(rule, bot, _rows("undead", camp=False, drop=(NAT_ID,), extra=[haunted])) == [] and rule.hall == 71
+    rows = lambda h, nat=None: _rows("undead", camp=False, drop=(NAT_ID,), extra=[stale_main, stale_nat, h])  # noqa: E731
+    assert _look(rule, bot, rows(haunted)) == [] and rule.hall == 71
     haunted = _unit(71, 0, *NAT, "ugol", S, res=12500)
-    out = _look(rule, bot, _rows("undead", camp=False, drop=(NAT_ID,), extra=[haunted]))
-    assert rule.new_mine == 71 and rule.moved_to == (MAIN_ID, 71)
-    assert _by_unit(out) == [TargetOrder(u, HARVEST, 71) for u in GOLD_WORKERS]  # (its harvesting acolytes)
+    out = _look(rule, bot, rows(haunted))
+    assert rule.new_mine == 71 and rule.moved_to == (MAIN_ID, 71) and rule.gold0 == 12500
+    assert _by_unit(out) == [TargetOrder(u, HARVEST, 71) for u in GOLD_WORKERS]  # (its harvesting acolytes by the main)
+    rule.results(out, [True] * 5)
+    _look(rule, bot, rows(_unit(71, 0, *NAT, "ugol", S, res=11800)), dt=le.LATE_LOOK)
+    assert rule.report()["workers_moved"] == 5 and rule.report()["gold_second"] == 700
 
 
-def test_night_elf_waits_for_the_entangled_mine():
+def test_night_elf_waits_for_the_entangled_mine_and_takes_its_wisps_when_the_main_is_gone():
     rule, bot = LateExpand(0, "nightelf", 0.3), Bot()
     assert _look(rule, bot, _rows("nightelf", camp=False)) == [Build(IDLE, code("etol"), *SPOT)]
     tree = _unit(72, 0, *SPOT, "etol", S)
     assert _look(rule, bot, _rows("nightelf", camp=False, extra=[tree])) == []  # (done, the mine not yet entangled)
     assert rule.hall_done is not None and rule.new_mine is None and rule.moved_to is None
     tangled = _unit(73, 0, *NAT, "egol", S, res=12500)
-    rows = _rows("nightelf", camp=False, drop=(NAT_ID,), extra=[tree, tangled])
-    bot.view.mine_of.update({u: MAIN_ID for u in GOLD_WORKERS})
-    out = _look(rule, bot, rows)
-    assert rule.new_mine == 73 and _by_unit(out) == [TargetOrder(u, HARVEST, 73) for u in GOLD_WORKERS]
+    inside = dict(camp=False, extra=[tree, tangled, _unit(NAT_ID, 15, *NAT, "ngol", S, res=12500)])
+    rows = _rows("nightelf", drop=(NAT_ID, IDLE), **inside)
+    rows[np.isin(rows[:, fx.C_ID], GOLD_WORKERS), fx.C_FLAGS] |= le.HIDDEN | le.LOADED  # (the main's wisps inside it)
+    assert _look(rule, bot, rows) == [] and rule.new_mine == 73 and rule.moved_to == (MAIN_ID, 73)
+    assert _look(rule, bot, rows, dt=2 * int(le.MOVE_FOR) + 2) == [] and rule.main_gone is None
+    # the main mined out: its wisps out, idle by it, sent to the new mine (MOVE_AFTER_DRY)
+    out_now = _rows("nightelf", drop=(NAT_ID, IDLE, MAIN_ID), **inside)
+    out_now[np.isin(out_now[:, fx.C_ID], GOLD_WORKERS), fx.C_ORDER] = 0
+    out = _look(rule, bot, out_now, dt=le.LATE_LOOK)
+    assert rule.main_gone is not None and _by_unit(out) == [TargetOrder(u, HARVEST, 73) for u in GOLD_WORKERS]
+    rule.results(out, [True] * 5)
+    assert _look(rule, bot, out_now, dt=le.LATE_LOOK) == [] and len(rule.moved) == 5
 
 
 # ---- each side alone ----------------------------------------------------------------------------------------------
@@ -400,6 +542,9 @@ def test_each_side_alone():
     assert out_b == [Build(110, code("ogre"), ENAT[0] - 300, ENAT[1] + 700)]  # (macros.EXPAND_SPOTS' right side)
     assert b.nat == (ENAT_ID, float(ENAT[0]), float(ENAT[1])) and a.nat == (NAT_ID, float(NAT[0]), float(NAT[1]))
     assert a.hall_orders == 1 and b.hall_orders == 1
+    # with the camps standing: side 0's group alone goes to side 0's camp
+    c = LateExpand(0, "human", 0.3)
+    assert {o.unit for o in _look(c, Bot(0), _rows(enemy_main=1000))} == set(GROUP)
 
 
 # ---- the agent's hooks (play.BCAgent) ------------------------------------------------------------------------------
@@ -463,31 +608,50 @@ def test_the_agent_holds_its_units_and_pays_the_hall_first():
     assert rule.hall_refused == 1 and rule.hall_sent_at is None
 
 
+def test_the_agent_keeps_the_halls_money_and_the_group_during_the_camp():
+    asked = {5: (A_HFOO, None), ARMY[0]: (A_MOVE, None), IDLE: (A_MOVE, None)}
+    bot, st = _agent(_brows())  # (no rule)
+    assert st["avail"][A_HFOO] and ImmediateOrder(5, code("hfoo")) in _send(bot, st, asked)
+    rule = LateExpand(0, "human", 0.3)
+    bot, st = _agent(_brows(), rule)
+    out = _send(bot, st, asked)
+    assert _by_unit([c for c in out if isinstance(c, PointOrder) and c.order == ATTACK and c.x == CX]) == \
+        [PointOrder(u, ATTACK, CX, CY) for u in GROUP]
+    assert [c for c in out if getattr(c, "unit", None) == ARMY[0]] == [PointOrder(ARMY[0], ATTACK, CX, CY)]  # (held)
+    assert ImmediateOrder(5, code("hfoo")) not in out and bot.over_budget == 1  # (500 - 385 kept: 115 for a 135 footman)
+    assert any(getattr(c, "unit", None) == IDLE for c in out)  # (a worker: the policy's)
+    assert bot.view.late_kept == (A_HTOW, 385, 205)
+    bot, st = _observe(bot, _brows(army_order=ATTACK), t=101)  # (the view's mask keeps it too)
+    assert not st["avail"][A_HFOO] and st["avail"][A_HTOW]
+    bot, st = _observe(bot, _brows(army_order=ATTACK), gold=700, t=102)
+    assert st["avail"][A_HFOO]  # (more than the hall in the bank: the rest the policy's)
+
+
 def test_the_agent_moves_workers_and_rewrites_harvests_to_the_dry_main():
     rule = LateExpand(0, "human", 0.3)
     new = _unit(22, 0, -5300, 3300, "hpea", W)  # (a worker just trained, idle by the main)
-    bot, st = _agent(_brows(camp=False), rule)
+    three = dict(camp=False, drop=GOLD_WORKERS[3:])  # (three gold workers at the main)
+    bot, st = _agent(_brows(**three), rule)
     out = _send(bot, st, {})
     assert out == [Build(IDLE, code("htow"), *SPOT)]
     bot.accepted(out, [True])
     done = _unit(70, 0, *SPOT, "htow", S)
-    bot, st = _observe(bot, _brows(camp=False, extra=[done]), t=100 + le.LOOK)
+    bot, st = _observe(bot, _brows(extra=[done], **three), t=100 + le.LOOK)
     bot.view.mine_of.update({u: MAIN_ID for u in GOLD_WORKERS[:3]})  # (the policy's own gold workers at the main)
-    bot.view.assign.update({u: "gold" for u in GOLD_WORKERS[:3]})
+    bot.view.assign.update({u: "gold" for u in GOLD_WORKERS[:3]} | {CHOPPER: "lumber"})
     out = _send(bot, st, {})
     assert rule.hall == 70 and rule.hall_done is not None and rule.moved_to == (MAIN_ID, NAT_ID)
-    # the main's own, nearest it first; then an idle one near it (the builder, back); never a harvester whose job the
-    # view does not know (a chopper, perhaps) without bit 512's count
+    # the main's own, nearest it first; then an idle one near it (the builder, back)
     assert out == [TargetOrder(u, HARVEST, NAT_ID) for u in (12, 11, 10, IDLE)]
     bot.accepted(out, [True] * len(out))
     assert rule.moved == {10, 11, 12, IDLE}
     assert all(bot.view.assign[u] == "gold" and bot.view.mine_of[u] == NAT_ID for u in rule.moved)  # (the view's jobs)
     # a harvest the policy points at the dry main: to the new mine while it has room (four there: room for one)
-    bot, st = _observe(bot, _brows(camp=False, extra=[done, new]), t=100 + le.LOOK + 1)
+    bot, st = _observe(bot, _brows(extra=[done, new], **three), t=100 + le.LOOK + 1)
     assert _send(bot, st, {22: (A_HARV, MAIN_ID)}) == [TargetOrder(22, HARVEST, NAT_ID)] and rule.rewritten == 1
     assert _send(bot, st, {22: (A_HARV, ENAT_ID)}) == [TargetOrder(22, HARVEST, ENAT_ID)]  # (another mine: as asked)
-    bot.view.mine_of[13] = NAT_ID  # (five there now)
-    bot, st = _observe(bot, _brows(camp=False, extra=[done, new]), t=100 + le.LOOK + 2)
+    bot.view.mine_of[CHOPPER] = NAT_ID  # (five there now: the chopper sent there by the policy, say)
+    bot, st = _observe(bot, _brows(extra=[done, new], **three), t=100 + le.LOOK + 2)
     assert _send(bot, st, {22: (A_HARV, MAIN_ID)}) == [TargetOrder(22, HARVEST, MAIN_ID)] and rule.rewritten == 1
 
 
@@ -640,12 +804,17 @@ def test_ops_prints_one_line_for_the_rule():
     v = lambda **k: {"asked": None, "camp_cleared": False, "hall_started": None, "hall_done": None,  # noqa: E731
                      "workers_moved": 0, "gold_second": 0, **k}
     rs = [{"late_expand": {"0": v(asked=1080.0, camp_cleared=True, hall_started=1150.0, hall_done=1290.0,
-                                  workers_moved=5, gold_second=2400),
+                                  workers_moved=5, gold_second=2400, camp_tries=1, held_s=64.0, camp_end="cleared"),
                            "1": v(asked=1200.0, hall_started=1230.0, hall_done=1350.0, workers_moved=4, gold_second=1000)}},
-          {"late_expand": {"1": v(asked=1140.0)}}, {"late_expand": {"0": v()}}, {"outcome": 1.0}]
-    assert ops.late_expand_line(rs) == ("late expand: 4 sides, asked 3 (median minute 19.0), camp cleared by the army 1, "
-                                        "hall started 2, done 2 (median minute 22.0); with the hall done: workers moved "
-                                        "4.5, gold from the second mine 1,700 (medians)")
+          {"late_expand": {"1": v(asked=1140.0, camp_tries=2, held_s=150.0, camp_end="hero")}}, {"late_expand": {"0": v()}},
+          {"outcome": 1.0}]
+    assert ops.late_expand_line(rs) == ("late expand: 4 sides, asked 3 (median minute 19.0); camp tries 3 (cleared 1, "
+                                        "hero 1), army held 107 s a side (median), camp cleared by the army 1; hall "
+                                        "started 2, done 2 (median minute 22.0); with the hall done: workers moved 4.5, "
+                                        "gold from the second mine 1,700 (medians)")
+    old = [{"late_expand": {"0": v(asked=1016.1, camp_orders=54, held_orders=112)}}]  # (burst-aa's rows: no tries)
+    assert ops.late_expand_line(old).startswith("late expand: 1 sides, asked 1 (median minute 16.9); camp tries 0, army "
+                                                "held - s a side")
     assert ops.late_expand_line([{"outcome": 1.0}]) is None
     assert "late_expand_line(rs)" in (ROOT / "scripts" / "ops.py").read_text()
 

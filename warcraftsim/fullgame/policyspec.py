@@ -42,17 +42,18 @@ A JSON file, by convention under runs/fullgame/specs/ (its head-to-head games' t
   with no build class in the vocabulary is a problem.
 * "late_expand" (the late second mine, 2026-12-06; docs/proposals/fable-review-2026-12-05.md, R1): {"below": share}, the
   rule on every race's side, or per own race {race: {"below": share}} (a race left out: no rule), e.g. {"below": 0.3}.
-  On its side, once a game, a rule of the harness's (lateexpand.py; no labels, nothing kept back ahead of time): once the
-  side's main gold mine holds under `share` of a full one (0 < share < 1), its base is not under attack, its bank covers
-  the hall (undead: the haunted mine, with an acolyte for it) and no hall stands or is going up at its natural, the
-  harness takes the natural: the heroes and the army near them clear its camp first, under the teacher's checks
-  (teacher.Teacher._early_camp: escort, hit points, strength), else it waits; then the --macros expand order as the agent
+  On its side, a rule of the harness's (lateexpand.py; no labels, nothing saved up ahead of time): once the side's main
+  gold mine holds under `share` of a full one (0 < share < 1), its base is not under attack, its bank covers the hall
+  (undead: the haunted mine, with an acolyte for it) and no hall stands or is going up at its natural, the harness takes
+  the natural. With its camp standing only when its heroes and the army near them are clearly stronger than the camp
+  (lateexpand.CAMP_MARGIN) and out of a fight: that group, held from the policy, clears the camp while the hall's cost is
+  kept from the policy's paid orders (two tries a game, CAMP_WINDOW each); then the --macros expand order as the agent
   carries it out (the race's hall at people's spot, macros.EXPAND_SPOTS; undead's acolyte haunts the mine; night elf's
   tree entangles it); once the hall is done, the dry main's gold workers to the new mine. In the side's own view and
   agent (play.BCAgent: View.late_expand, its step's orders after the policy's); never the other side's. The episode
-  row's "late_expand" by side: asked (game s), the camp cleared by the army, the hall started and done, the workers
-  moved, the gold gathered from the second mine. A race whose hall has no order class in the vocabulary (its cost): a
-  problem.
+  row's "late_expand" by side (lateexpand.LateExpand.report): asked (game s), the camp's tries and how they ended, the
+  army's held seconds, the camp cleared by the army, the rule's hall started and done, the workers moved, the gold
+  gathered from the second mine. A race whose hall has no order class in the vocabulary (its cost): a problem.
 * "note": free text (ignored).
 
 selfplay --hero-picks PRESET_OR_JSON: the hero rule alone on every agent side of the training games (the learner's

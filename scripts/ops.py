@@ -578,20 +578,28 @@ def hero_rule_line(rs: list[dict]) -> str | None:
 
 def late_expand_line(rs: list[dict]) -> str | None:
     """The late second mine's sides in a burst's rows (their "late_expand", fullgame/lateexpand.py): how many sides had
-    the rule, how many it fired for (asked) and at what game minute (median), how many cleared the camp with the army,
-    started and finished the hall (its median minute), and for those with the hall done the median workers moved and
-    gold gathered from the second mine. None: no such side."""
+    the rule, how many it fired for (asked) and at what game minute (median), its tries at the natural's camp (how they
+    ended, the army's held seconds), how many cleared the camp with the army, started and finished the rule's hall (its
+    median minute; a hall of the policy's own there after the ask counted apart), and for those with the rule's hall done
+    the median workers moved and gold gathered from the second mine. None: no such side."""
     n = 0
-    asked, started, done, moved, gold = [], [], [], [], []
-    camp = 0
+    asked, started, done, moved, gold, held = [], [], [], [], [], []
+    camp, tries, policy = 0, 0, 0
+    ends: dict[str, int] = {}
     for r in rs:
         for v in (r.get("late_expand") or {}).values():
             n += 1
             if v.get("asked") is not None:
                 asked.append(v["asked"] / 60.0)
             camp += bool(v.get("camp_cleared"))
+            tries += int(v.get("camp_tries") or 0)
+            if v.get("camp_tries"):
+                held.append(float(v.get("held_s") or 0.0))
+            if v.get("camp_end"):
+                ends[v["camp_end"]] = ends.get(v["camp_end"], 0) + 1
             if v.get("hall_started") is not None:
                 started.append(v["hall_started"])
+            policy += v.get("policy_hall") is not None
             if v.get("hall_done") is not None:
                 done.append(v["hall_done"] / 60.0)
                 moved.append(v.get("workers_moved") or 0)
@@ -599,8 +607,12 @@ def late_expand_line(rs: list[dict]) -> str | None:
     if not n:
         return None
     med = lambda xs, f="{:.1f}": f.format(statistics.median(xs)) if xs else "-"  # noqa: E731
-    return (f"late expand: {n} sides, asked {len(asked)} (median minute {med(asked)}), camp cleared by the army "
-            f"{camp}, hall started {len(started)}, done {len(done)} (median minute {med(done)}); with the hall done: "
+    end = ", ".join(f"{k} {v}" for k, v in sorted(ends.items(), key=lambda kv: (-kv[1], kv[0])))
+    end = f" ({end})" if end else ""
+    own = f", the policy's own hall there {policy}" if policy else ""
+    return (f"late expand: {n} sides, asked {len(asked)} (median minute {med(asked)}); camp tries {tries}{end}, army "
+            f"held {med(held, '{:.0f}')} s a side (median), camp cleared by the army {camp}; hall started "
+            f"{len(started)}, done {len(done)} (median minute {med(done)}){own}; with the hall done: "
             f"workers moved {med(moved, '{:g}')}, gold from the second mine {med(gold, '{:,.0f}')} (medians)")
 
 
