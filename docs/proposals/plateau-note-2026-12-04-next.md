@@ -66,3 +66,41 @@ target (won 0.77) and 25% none (won 0.92); against agents ~45% had one. Only ~12
 judged mode against the AI. The per-matchup target picker was ruled out on 2026-11-26 (target play is weaker), but
 the share itself is a training-mix lever of the AI share's kind: `fgself-301` = 291's EMA + `--z-share 0.25` (180 was
 level at 0.25 under the old ±30 bursts), queued after burst-300 by a guarded waiter, judged by a sharp burst.
+
+## The null fork (2026-12-06)
+
+`fgself-302`: 291's EMA trained 27M more with the recipe unchanged, judged like every fork (sharp burst-302, 1,057
+head-to-head games). It scores **0.470 ±0.015 against its own start: -21 ±10 Elo.** Against insane it is level
+(0.908 vs 0.927, ±0.05), in long games against insane level (0.64 vs 0.67).
+
+**The forks, read against the null** (difference ± both errors; 0.01 of score ~7 Elo):
+
+| fork | against the control | minus the null | SE |
+|---|---|---|---|
+| 299 act-EMA 7M | 0.500 | +0.030 ±0.021 (~+21 ±15) | +1.4 |
+| 300 AI share 0.5 | 0.483 | +0.013 ±0.021 | +0.6 |
+| 294 vf-coef 1.0 | 0.480 | +0.010 ±0.020 | +0.5 |
+| 301 target share 0.25 | 0.480 | +0.010 ±0.021 | +0.5 |
+| 296 lr 4.5e-5 | 0.479 | +0.009 ±0.020 | +0.4 |
+
+**What it means.**
+
+1. **27M more training from 291's EMA moves the policy down against its start**, by about 20 Elo, with no change at
+   all. That is the "forks sit below their start" of the outside review (-10 ±4 averaged over the changed forks), and
+   it is why 291 itself (27M from 269's EMA under the rule) added nothing.
+2. **No tested change hurt.** Every change lands at or above the null, none by 2 SE. The verdicts "not kept" stand
+   (none beats the start), but "-12" and "-14" were not costs: they were the null's drift, slightly reduced.
+3. **The slower EMA leans up** (+21 ±15): it keeps more of the start (7% of its weight at 27M against 0.5%) and
+   drifts less. This fits the reading that the start is a good point the recipe's training wanders away from.
+4. **The yardstick.** Head to head against the ancestor is one opponent. The null is level against insane, so its
+   loss is specific to its ancestor: a policy drifting through a non-transitive strategy space can lose to its
+   ancestor without losing strength in general. Sharp bursts should carry a second opponent (the null's EMA, or a soup)
+   beside the control.
+
+**What follows.**
+
+* Judge each fork against the control **and** the null's EMA (`runs/fgself-302/averaged/ema-0000000026968496.pt`,
+  played with the rule: a spec `302ema-heropick2`).
+* The drift is the thing to beat. Candidates that act on it directly: a soup of the 291 line's EMAs (R8: forks drift in
+  different directions, their mean may cancel it), the slower EMA again (act-EMA 7M or 14M) on a longer horizon, and
+  a smaller step (a lower lr with the same horizon).

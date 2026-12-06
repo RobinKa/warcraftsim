@@ -30,6 +30,7 @@ since: the first-hero rule.
 | order temperature T 0.85 / 0.7 (burst-temp) | play-time sampling | rule (play time) | +6 ±12 / **-15 ±11** (sharp: 822 / 966 h2h) | not kept, closed |
 | 300 | AI share 0.5 (AI games 43% -> 31.5%) | training mix | **-12 ±10** (sharp: 1,057 h2h, 0.483) | not kept |
 | 301 | target share 0.25 (target games 58% -> 19%) | training mix | **-14 ±10** (sharp: 1,116 h2h, 0.480) | not kept |
+| 302 | none (null fork, sharp) | control | **-21 ±10** (1,057 h2h, 0.470) | the baseline every fork is read against |
 
 ## Reading
 
