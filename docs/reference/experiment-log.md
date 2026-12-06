@@ -3514,3 +3514,5 @@ burst-301 interim (14:43, 57 min, 929 rows): 301's EMA (z-share 0.25) scores **0
 `fgself-302` (null fork) at 11.5M (16:21): 3,391 steps/s, kl 0.0008, ema_dist 0.0040, no non-finite rows; box active, no refused code; vs AI (no target) 0.918 (281). Disk 51 GB free (falling ~3 GB/h; archive old runs to the box below ~40-45 GB); RAM 8 GB available.
 
 `fgself-302` at 21.1M (17:09): 3,224 steps/s, kl 0.0008, ema_dist 0.0041, finite; box active. Disk 51 GB (steady since 16:21), RAM 8 GB available. burst-302 at 26.9M ~17:40.
+
+`fgself-302` (null fork) reached 26.97M at 17:41; **burst-302** started (worker 329245, verified, 1.5 h, sharp vs spec 291ema-heropick2). Interim (15 min, 239 rows): 0.506 ±0.037 (1 SE, 168 h2h), early. Waiter 55848 waits on 329245, then burst-aa (5 h).
