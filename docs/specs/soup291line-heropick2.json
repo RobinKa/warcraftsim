@@ -1,0 +1,5 @@
+{
+ "base": "runs/fullgame/soups/soup-291line-2026-12-06.pt",
+ "hero_picks": "best-2026-12-02",
+ "note": "the mean of the 291 line's 27M EMAs (293, 294, 296, 299, 300, 301, 302, and 291's own; one start, one rule set) with the hero rule: forks drift ~20 down from the start in different directions (the null fork 302 -21 +-10), their mean may cancel it (fable review R8)"
+}
