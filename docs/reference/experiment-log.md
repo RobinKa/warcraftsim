@@ -3539,3 +3539,5 @@ Fixes:
 New row fields: low_at, camp_tries, camp_end, held_s, kept_s, policy_hall.
 
 burst-aa interim (21:05, 1.8 h; eval scores vs the control, 1 SE): A/A 0.532 ±0.023 (407 h2h), 269ema-heropick2 0.493 ±0.024 (402), research 0.503 ±0.025 (371), late_expand (unfixed) 0.505 ±0.023 (439). All within ~1.4 SE of even so far. Disk 49 GB, RAM 10 GB available.
+
+burst-aa interim (21:53, 2.6 h; eval scores vs the control, 1 SE): A/A 0.512 ±0.019 (592 h2h), 269ema-heropick2 0.491 ±0.019 (619), research 0.498 ±0.020 (543), late_expand (unfixed) 0.496 ±0.019 (593). All level so far.
