@@ -31,6 +31,8 @@ since: the first-hero rule.
 | 300 | AI share 0.5 (AI games 43% -> 31.5%) | training mix | **-12 ±10** (sharp: 1,057 h2h, 0.483) | not kept |
 | 301 | target share 0.25 (target games 58% -> 19%) | training mix | **-14 ±10** (sharp: 1,116 h2h, 0.480) | not kept |
 | 302 | none (null fork, sharp) | control | **-21 ±10** (1,057 h2h, 0.470) | the baseline every fork is read against |
+| A/A, 269ema+rule, research bias (burst-aa) | method / base / play-time bias | A/A 0.508 ±0.014; 269 0.499; research 0.505 (each ~1,000-1,100 h2h) | A/A ok; base unchanged; research not kept |
+| late second mine R1, unfixed (burst-aa) | rule (play time) | 0.485 ±0.014 (1,163 h2h): built few halls, moved no workers | fixed (086028a), to re-test |
 
 ## Reading
 

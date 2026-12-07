@@ -3545,3 +3545,28 @@ burst-aa interim (21:53, 2.6 h; eval scores vs the control, 1 SE): A/A 0.512 ±0
 burst-aa interim (22:41, 3.4 h; eval scores vs the control, 1 SE): A/A 0.518 ±0.017 (756 h2h), 269ema-heropick2 0.501 ±0.017 (832), research 0.509 ±0.018 (696), late_expand (unfixed) 0.494 ±0.017 (772). All level.
 
 burst-aa interim (23:29, 4.2 h; eval scores vs the control, 1 SE): A/A 0.513 ±0.016 (939 h2h), 269ema-heropick2 0.495 ±0.015 (991), research 0.507 ±0.016 (884), late_expand (unfixed) 0.485 ±0.015 (995). **Built for the next burst** (CPU): `runs/fullgame/soups/soup-291line-2026-12-06.pt`, the mean of the 291 line's judged 27M EMAs (293 ema-26969556, 294, 296, 299, 300, 301, 302, and 291's own; R8), and spec `soup291line-heropick2` (with the rule). **Plan after burst-aa (~00:20):** merge the R1 fixes (086028a), then one sharp burst (~3 h) with the control as the current against the fixed late_expand spec and the soup spec; then a fork with a slower act-EMA (7M or 14M), judged against the control and the null 302's EMA.
+
+**burst-aa** (19:17-00:10, stopped at 4.8 h for the shutdown; eval scores against the control spec, 1 SE):
+- **A/A 0.508 ±0.014** (1,097 h2h): the sharp burst reads even.
+- **269ema-heropick2 0.499 ±0.014** (1,120): level, so the base stays 291's EMA + rule.
+- **research/tech bias 0.505 ±0.015** (993): level, not kept.
+- **R1 unfixed 0.485 ±0.014** (1,163): 1,480 sides, asked 232 (median minute 18.2), the camp cleared by the army 27, hall started 47, done 19 (median 22.5 min), no worker moved.
+
+**R1 fixes merged** after the burst (cherry-pick of 086028a; 112 tests pass), and the spec was recopied.
+
+**SHUTDOWN 2026-12-07 00:15** (the user's word). No run live. The burst-aa worker, remote_eval and host_stats are stopped; the box's actors were already off.
+
+Today:
+- z-share 0.25 not kept (-14 ±10).
+- **The null fork 302: -21 ±10 against its start.** Forks read against it: none hurt, act-EMA 7M +21 ±15.
+- The A/A reads even.
+- The base check is level.
+- The research bias is not kept.
+- R1 built, tested in real games, fixed.
+
+**Resume:** the boot routine (GPU unlock, 350 W, Xid, df (49 GB), ping 10.77.0.2, box, laptop, `perf_event_paranoid=1`, dashboard `--host 100.120.68.79`, host_stats, remote_eval). Then **burst-r1s**:
+```
+.venv/bin/python scripts/burst_prep.py burst-r1s fgself-301 runs/fullgame/specs/291ema-heropick2.json runs/fullgame/specs/291ema-heropick2-lateexpand.json runs/fullgame/specs/soup291line-heropick2.json --vs-share 0.6
+setsid nohup .venv/bin/python -m warcraftsim.fullgame.evalworker --run burst-r1s --games 64 --processes 16 --host tora-burst --hours 3 > runs/burst-r1s.log 2>&1 < /dev/null &
+```
+It plays the fixed R1 and the 291-line soup against the control. Read `ops.py burst burst-r1s`'s late_expand line first: halls done, workers moved, gold from the second mine. Then a fork with a slower act-EMA (7M or 14M), judged against the control and the null 302's EMA (a spec `302ema-heropick2` to make).

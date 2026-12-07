@@ -479,3 +479,12 @@ the session's scratchpad and are not kept: `load.py` rebuilds them; paths inside
   ~950 head-to-head games each (±0.016).
 * The bug finder of the same evening (experiment log, "Bug finder 13") adds a training mismatch of 2.5's kind: 48% of
   the target games on a ruled side drew a target whose first hero the hero rule masks.
+
+**burst-aa's results** (19:17-00:10, 4.8 h; eval scores against the control, 1 SE):
+
+| eval | score | h2h games | reading |
+|---|---|---|---|
+| A/A copy of the control | 0.508 ±0.014 | 1,097 | the sharp burst reads even: no seat bias (R3) |
+| 269's EMA with the rule | 0.499 ±0.014 | 1,120 | level with the control: the base stays (R3) |
+| research and tech bias +1 | 0.505 ±0.015 | 993 | level: not kept (R2 step 1) |
+| R1 as first built | 0.485 ±0.014 | 1,163 | 232 of 1,480 sides asked, 19 halls done, no worker moved: it held the army for little; fixed in 086028a, to re-test |
