@@ -3570,3 +3570,14 @@ Today:
 setsid nohup .venv/bin/python -m warcraftsim.fullgame.evalworker --run burst-r1s --games 64 --processes 16 --host tora-burst --hours 3 > runs/burst-r1s.log 2>&1 < /dev/null &
 ```
 It plays the fixed R1 and the 291-line soup against the control. Read `ops.py burst burst-r1s`'s late_expand line first: halls done, workers moved, gold from the second mine. Then a fork with a slower act-EMA (7M or 14M), judged against the control and the null 302's EMA (a spec `302ema-heropick2` to make).
+
+## 2026-12-07
+
+**Resume** (11:06, the user's "continue"): boot routine clean (GPU unlocked, 350 W, no Xid, 49 GB free, box and laptop up); dashboard, host_stats, remote_eval started. **burst-r1s** (11:10-14:13, worker 8777, 3,272 rows): the control spec as the current against the fixed R1 (`291ema-heropick2-lateexpand`) and the 291-line soup (`soup291line-heropick2`). Eval scores against the control (1 SE):
+- **R1 fixed: 0.491 ±0.014 (1,173 h2h), -6 ±10: NOT KEPT.** The rule asked on 68 of 1,462 sides (median minute 19.2); 84 camp tries, 46 called off for enemies near, 6 for the base, 5 cleared; 7 halls done (median minute 22.7); with the hall done 4 workers moved and 2,530 gold came from the second mine (medians). The mechanics work now; the trigger is met too rarely (4.7% of sides) to move the rating. Long games vs insane: 0.76 (37) against the control's 0.84 (49), within noise. The second-base line rests again.
+- **Soup of the 291 line (R8): 0.504 ±0.013 (1,254 h2h), +3 ±9: NOT KEPT** (level). Its members sit -10 to -21 under the control; their mean sits at it: averaging cancels the forks' drift, it adds nothing above the start.
+- Pooled ratings: control 1,929 ±7, R1 1,922 ±10, soup 1,934 ±12.
+
+Built meanwhile (0e63cef): `burst_prep --current-races RACE[,..]` (evalworker `eval_current_races`): the current policy's race fixed in every evaluation launch; a head-to-head pair's second game swaps the races, so with a router spec as the current (the specialist for its race, the base for the others) that game is the base against the control, the pair's own baseline (R6's specialist burst). Spec `302ema-heropick2` (the null fork's EMA + rule) as the second burst opponent.
+
+**fgself-299 continued** (14:13, waiter 22186, launch code 74a345ff6aa5, learner PID 368606): act-EMA 7M on a longer horizon, 27M -> 54M; box pointed (active). Sharp budget PID 385051 (runs/budget-299b.log) makes **burst-299b** at 53.9M: 299's EMA against the control and the null's EMA (`302ema-heropick2`), `--vs-share 0.6`, 1.5 h. Next in line: R4 (no balance tax between agents, `--win-balance 0`) from 291's EMA, then R6's orc specialist.

@@ -33,6 +33,8 @@ since: the first-hero rule.
 | 302 | none (null fork, sharp) | control | **-21 ±10** (1,057 h2h, 0.470) | the baseline every fork is read against |
 | A/A, 269ema+rule, research bias (burst-aa) | method / base / play-time bias | A/A 0.508 ±0.014; 269 0.499; research 0.505 (each ~1,000-1,100 h2h) | A/A ok; base unchanged; research not kept |
 | late second mine R1, unfixed (burst-aa) | rule (play time) | 0.485 ±0.014 (1,163 h2h): built few halls, moved no workers | fixed (086028a), to re-test |
+| late second mine R1, fixed (burst-r1s) | rule (play time) | **-6 ±10** (0.491 ±0.014, 1,173 h2h): asked on 68 of 1,462 sides, 7 halls done, workers moved 4, 2,530 gold (medians) | not kept: fires too rarely to matter |
+| soup of the 291 line's 8 EMAs (burst-r1s) | weight average (R8) | **+3 ±9** (0.504 ±0.013, 1,254 h2h) | level: the mean of drifting forks cancels their drift (-10 to -21 each) but does not climb |
 
 ## Reading
 

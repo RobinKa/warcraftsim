@@ -488,3 +488,10 @@ the session's scratchpad and are not kept: `load.py` rebuilds them; paths inside
 | 269's EMA with the rule | 0.499 ±0.014 | 1,120 | level with the control: the base stays (R3) |
 | research and tech bias +1 | 0.505 ±0.015 | 993 | level: not kept (R2 step 1) |
 | R1 as first built | 0.485 ±0.014 | 1,163 | 232 of 1,480 sides asked, 19 halls done, no worker moved: it held the army for little; fixed in 086028a, to re-test |
+
+**burst-r1s's results** (2026-12-07 11:10-14:13, 3 h; eval scores against the control, 1 SE):
+
+| eval | score | h2h games | reading |
+|---|---|---|---|
+| R1 fixed (086028a) | 0.491 ±0.014 | 1,173 | -6 ±10, level: asked on 68 of 1,462 sides (median minute 19), 84 camp tries of which 46 called off for enemies near, 7 halls done (median minute 22.7); with the hall done 4 workers moved and 2,530 gold from the second mine (medians). The mechanics work; the trigger (main under 30%, base safe, bank, free natural) is met too rarely to move the score. Not kept |
+| soup of the 291 line (R8: 8 EMAs, 291 + its forks 293-302) | 0.504 ±0.013 | 1,254 | +3 ±9, level: each member sits -10 to -21 under the control, their mean at it. The drift cancels, no climb. Not kept |
