@@ -713,26 +713,46 @@ def swa_path(run: str, avg_from: int, at: int) -> str:
 
 def budget_plan(run: str, burst: str, at: int, avg_from: int, ckpt_steps: int, evals: list[str], current: str = "swa",
                 games: int = 64, processes: int = 16, hours: float = 0.75, py: str = ".venv/bin/python",
-                box: str = BOX, vs_share: float | None = None, swa_eval: bool = True) -> dict:
+                box: str = BOX, vs_share: float | None = None, swa_eval: bool = True, router: str = "",
+                current_races: str = "") -> dict:
     """The budget's commands (run from the repository's root), in order: steps [(label, argv, fatal)], the evaluation
     worker's argv and its log. vs_share: burst_prep's --vs-share (None: its default); swa_eval False: with current
-    "ema" the average is still made but not played (a sharp verdict: the burst's games go to the EMA and the control)."""
+    "ema" the average is still made but not played (a sharp verdict: the burst's games go to the EMA and the control).
+    router RACE: a race specialist's burst, the current a router spec (router_spec: the run's policy for RACE, the base
+    spec's for the others), its file "router_spec" in the plan, written by cmd_budget; current_races: burst_prep's
+    --current-races."""
     swa = swa_path(run, avg_from, at)
     if current == "ema":
         cur = f"runs/{run}/averaged/ema-{ckpt_steps:016d}.pt"
         ev = [swa, *[e for e in evals if e != swa]] if swa_eval else [e for e in evals if e != swa]
     else:
         cur, ev = swa, list(evals)
+    policy = cur  # (the run's own policy: the router's network for its race)
+    if router:
+        cur = f"runs/fullgame/specs/{burst}-router.json"
     steps = [("stop the learner", [py, "scripts/selfplay_restart.py", run, "--stop"], True),
              ("stop the box's actors", ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", box,
                                         f"systemctl --user stop {BOX_SERVICE}"], False),
              ("average", ["nice", "-n", "5", py, "scripts/average_checkpoints.py", swa, "--run", run,
                           "--from", str(avg_from), "--to", str(ckpt_steps)], True),
              ("prepare the burst", [py, "scripts/burst_prep.py", burst, run, cur, *ev,
-                                    *(["--vs-share", f"{vs_share:g}"] if vs_share is not None else [])], True)]
+                                    *(["--vs-share", f"{vs_share:g}"] if vs_share is not None else []),
+                                    *(["--current-races", current_races] if current_races else [])], True)]
     worker = ["setsid", "nohup", py, "-m", "warcraftsim.fullgame.evalworker", "--run", burst, "--games", str(games),
               "--processes", str(processes), "--host", "tora-burst", "--hours", f"{hours:g}"]
-    return {"swa": swa, "current": cur, "evals": ev, "steps": steps, "worker": worker, "log": f"runs/{burst}.log"}
+    return {"swa": swa, "current": cur, "evals": ev, "steps": steps, "worker": worker, "log": f"runs/{burst}.log",
+            "policy": policy, **({"router_spec": cur} if router else {})}
+
+
+def router_spec(base_spec: dict, race: str, policy: str, note: str) -> dict:
+    """A race specialist's router spec: `policy` for `race`, the base spec's checkpoint (its "base", or its router's
+    network) for the other races, the base spec's rules (hero_picks, late_expand, ...) kept."""
+    from warcraftsim.fullgame.policyspec import RACES
+    if race not in RACES:
+        raise ValueError(f"--router {race!r}: one of {', '.join(RACES)}")
+    nets = base_spec.get("router") or {r: base_spec["base"] for r in RACES}
+    keep = {k: v for k, v in base_spec.items() if k not in ("base", "router", "note")}
+    return {"router": {r: (policy if r == race else nets[r]) for r in RACES}, **keep, "note": note}
 
 
 def budget_problems(root: Path, run: str, burst: str, plan: dict, avg_from: int, at: int) -> list[str]:
@@ -770,9 +790,20 @@ def cmd_budget(a) -> int:
     at, avg_from = parse_steps(a.at), parse_steps(a.avg_from)
     rd = root / "runs" / run
     found = [s for s in checkpoints(rd) if s >= at]
+    if bool(a.router) != bool(a.router_base):
+        print("PROBLEM: --router and --router-base go together", flush=True)
+        return 2
     plan = budget_plan(run, a.burst, at, avg_from, found[0] if found else at, a.eval, a.current, a.games, a.processes,
-                       a.hours, vs_share=a.vs_share, swa_eval=not a.no_swa_eval)
+                       a.hours, vs_share=a.vs_share, swa_eval=not a.no_swa_eval, router=a.router,
+                       current_races=a.current_races)
     problems = budget_problems(root, run, a.burst, plan, avg_from, at)
+    if a.router:
+        try:
+            router_spec(json.loads((root / a.router_base).read_text()), a.router, plan["policy"], "")
+        except (OSError, ValueError, KeyError) as e:
+            problems.append(f"--router-base {a.router_base}: {type(e).__name__}: {e}")
+        if (root / plan["router_spec"]).exists():
+            problems.append(f"{plan['router_spec']} exists")
     if a.dry_run:
         print(f"cd {root}")
         print(f"# wait (every {a.poll:g} s) for runs/{run}/checkpoints/<16 digits>.pt >= {at}"
@@ -807,13 +838,19 @@ def cmd_budget(a) -> int:
         time.sleep(a.poll)
     ck = found[0]
     plan = budget_plan(run, a.burst, at, avg_from, ck, a.eval, a.current, a.games, a.processes, a.hours,
-                       vs_share=a.vs_share, swa_eval=not a.no_swa_eval)
+                       vs_share=a.vs_share, swa_eval=not a.no_swa_eval, router=a.router, current_races=a.current_races)
     print(f"{stamp()} checkpoint {ck:016d}.pt", flush=True)
     problems = budget_problems(root, run, a.burst, plan, avg_from, at)  # (again: hours may have passed; nothing stopped)
     if problems:
         for x in problems:
             print("PROBLEM:", x, flush=True)
         return 2
+    if a.router:  # (the specialist's router spec, before burst_prep reads it)
+        spec = router_spec(json.loads((root / a.router_base).read_text()), a.router, plan["policy"],
+                           f"{run}'s {a.current} at {ck} for {a.router}, {a.router_base}'s networks for the other races "
+                           f"(ops.py budget --router, burst {a.burst})")
+        (root / plan["router_spec"]).write_text(json.dumps(spec, indent=1))
+        print(f"{stamp()} router spec {plan['router_spec']}: {spec['router']}", flush=True)
     for label, argv, fatal in plan["steps"]:
         print(f"{stamp()} {label}: {shlex.join(argv)}", flush=True)
         try:
@@ -909,6 +946,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="burst_prep's --vs-share (head-to-head launches; default its 0.4; 0.6 for a sharp verdict)")
     g.add_argument("--no-swa-eval", action="store_true",
                    help="with --current ema: make the average but do not play it (the games go to the EMA and --eval)")
+    g.add_argument("--router", default="", help="a race specialist's burst: the current a router spec, the run's "
+                   "policy (--current) for this race, --router-base's networks and rules for the others")
+    g.add_argument("--router-base", default="", help="with --router: the base spec (e.g. the control's)")
+    g.add_argument("--current-races", default="", help="burst_prep's --current-races (with --router: that race)")
     g.add_argument("--poll", type=float, default=15.0, help="seconds between checks while waiting")
     g.add_argument("--dry-run", action="store_true", help="print the commands; nothing waited for, stopped or started")
     g.set_defaults(fn=cmd_budget)

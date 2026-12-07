@@ -241,3 +241,22 @@ def test_budget_eval_repeated_keeps_all(tmp_path, capsys):
     out = capsys.readouterr().out
     line = next(ln for ln in out.splitlines() if "burst_prep.py" in ln)
     assert "x.pt" in line and "y.pt" in line and "z.pt" in line
+
+
+def test_budget_router_plan_and_spec():
+    p = ops.budget_plan("fgself-9", "burst-9", 27_000_000, 17_000_000, 27_100_000, ["runs/fullgame/specs/control.json"],
+                        current="ema", vs_share=0.6, swa_eval=False, router="orc", current_races="orc")
+    assert p["policy"] == "runs/fgself-9/averaged/ema-0000000027100000.pt"
+    assert p["current"] == p["router_spec"] == "runs/fullgame/specs/burst-9-router.json"
+    assert p["steps"][3][1][4:] == [p["current"], "runs/fullgame/specs/control.json", "--vs-share", "0.6",
+                                    "--current-races", "orc"]
+    base = {"base": "runs/a/ema.pt", "hero_picks": "best-2026-12-02", "note": "the control"}
+    spec = ops.router_spec(base, "orc", p["policy"], "n")
+    assert spec["router"] == {"human": "runs/a/ema.pt", "orc": p["policy"], "undead": "runs/a/ema.pt",
+                              "nightelf": "runs/a/ema.pt"}
+    assert spec["hero_picks"] == "best-2026-12-02" and spec["note"] == "n" and "base" not in spec
+    import pytest
+    with pytest.raises(ValueError):
+        ops.router_spec(base, "elf", p["policy"], "n")
+    plain = ops.budget_plan("fgself-9", "burst-9", 27_000_000, 17_000_000, 27_100_000, ["x.json"], current="ema")
+    assert "router_spec" not in plain and "--current-races" not in plain["steps"][3][1]
