@@ -1936,6 +1936,9 @@ class View:
         # first row of the gate's type appeared (a frame placed or one there), from which on the rule is off for good
         self.build_first: tuple[int, np.ndarray] | None = None
         self.build_first_at: int | None = None
+        # the hold probe (policyspec.py: a spec's hold_spending): before this step every order with a gold or lumber cost
+        # masked; None: none
+        self.hold_until: int | None = None
         self.forbid: tuple | None = None  # --z-forbid-mask: (the forbidden unit's train order class, its type code,
         # until this step, how many may live)
         # --z-build: the gold and lumber saved for the target's next item (its order class, its cost) that
@@ -2862,6 +2865,8 @@ class View:
             avail = featnative.afford(c, gold, lumber, fu, fc, kept, self) if fast else None
             if avail is None:
                 avail = affordable(c, gold, lumber, fu, fc, self.reserve, hire, (rv, late))
+            if self.hold_until is not None and t < self.hold_until:  # (a spec's hold_spending: no paid order yet)
+                avail &= (c[:, 0] <= 0) & (c[:, 1] <= 0)
             if enc.tech:  # (--tech-mask)
                 self.t_now = t
                 avail &= (self.tech_allowed(rows, done_types=done_types, hero_types=hero_types,

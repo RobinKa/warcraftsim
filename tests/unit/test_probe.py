@@ -375,6 +375,6 @@ def test_burst_prep_makes_a_probe_burst(game_data, tmp_path, capsys):
     # a plain burst as before: the evaluation checkpoints, no probe
     assert prep.main(["burst-r", "fgself-9", ck, ck, "--runs", str(runs)]) == 0
     c = json.loads((runs / "burst-r" / "run.json").read_text())["config"]
-    assert "probe_plans" not in c and c["eval_vs"] == "0.4" and c["eval_handicap"] == "0.25,0.5"
+    assert "probe_plans" not in c and c["eval_vs"] == "0.4" and c["eval_handicap"] == "0.25"  # (the -25% rung alone)
     with pytest.raises(SystemExit):
         prep.main(["burst-s", "fgself-9", ck, "--runs", str(runs)])  # (no evaluation checkpoint, no probe)

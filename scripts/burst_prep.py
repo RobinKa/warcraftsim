@@ -208,7 +208,9 @@ def main(argv: list[str]) -> int:
             print(note)
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs=f"{a.vs_share:g}", eval_z="0", eval_heuristic="0", eval_human="0",
-             eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)
+             eval_handicap="0.25", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI
+    # matchups; since 2026-12-07 only the -25% rung, twice its games: the second yardstick beside head to head, which
+    # the -50% rung, lost ~95%, never was; fable-ideas-2026-12-07.md I3)
     for k in ("probe_plans", "probe_vs", "probe_drills", "drill_states", "eval_current_races"):
         c.pop(k, None)
     if a.current_races:  # (evalworker's eval_current_races: selfplay's launch draw, evaluation launches only)

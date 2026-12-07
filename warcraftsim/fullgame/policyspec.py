@@ -54,6 +54,11 @@ A JSON file, by convention under runs/fullgame/specs/ (its head-to-head games' t
   row's "late_expand" by side (lateexpand.LateExpand.report): asked (game s), the camp's tries and how they ended, the
   army's held seconds, the camp cleared by the army, the rule's hall started and done, the workers moved, the gold
   gathered from the second mine. A race whose hall has no order class in the vocabulary (its cost): a problem.
+* "hold_spending" (the hold probe, 2026-12-07; docs/proposals/fable-ideas-2026-12-07.md, I1 step 0): seconds, the same
+  for every race, or per own race {race: seconds} (a race left out: none), e.g. 45. On its side, before that game time,
+  every order with a gold or lumber cost (a train, a build, a research, a buy; the side's free first hero aside) is
+  masked; harvests, moves and the rest go through (View.hold_until, features.View.step, the side's own view; never the
+  other side's). A probe of what a later start costs, not a rule to keep.
 * "note": free text (ignored).
 
 selfplay --hero-picks PRESET_OR_JSON: the hero rule alone on every agent side of the training games (the learner's
@@ -93,7 +98,7 @@ PRODUCTION = {"human": ("hbar", "halt", "hars", "harm", "hgra"),
               "orc": ("obar", "oalt", "osld", "obea", "otto"),
               "undead": ("usep", "uaod", "utod", "uslh", "ubon"),
               "nightelf": ("eaom", "eate", "eaoe", "eaow", "edos")}
-KEYS = ("base", "router", "hero_picks", "bias", "classes", "build_first", "late_expand", "note")
+KEYS = ("base", "router", "hero_picks", "bias", "classes", "build_first", "late_expand", "hold_spending", "note")
 LATE_KEYS = ("below",)  # (a "late_expand" setting's keys)
 # the expand order's class per race (features.Encoder.expand_via: its hall's build at a point; undead: haunting a mine)
 LATE_HALLS = {"human": ("htow", 1), "orc": ("ogre", 1), "undead": ("ugol", 2), "nightelf": ("etol", 1)}
@@ -211,6 +216,27 @@ def build_table(value, where: str = "build_first") -> dict[str, str] | None:
     return out or None
 
 
+def hold_table(value, where: str = "hold_spending") -> dict[str, float] | None:
+    """A spec's "hold_spending": seconds (every race) or {own race: seconds} -> {race: seconds} (empty, 0: None). Raises
+    ValueError on an unknown race or seconds that are not a number in (0, 600]."""
+    if value is None or value == {} or value == 0:
+        return None
+    per = value if isinstance(value, dict) else {r: value for r in RACES}
+    out = {}
+    for race, v in per.items():
+        if race not in RACES:
+            raise ValueError(f"{where}: unknown race {race!r} (one of {', '.join(RACES)})")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 600:
+            raise ValueError(f"{where} {race}: seconds in (0, 600], not {v!r}")
+        out[race] = float(v)
+    return out or None
+
+
+def side_hold(spec: dict, race: str) -> float | None:
+    """A spec's hold on paid orders for a side of race `race`, in seconds (None: none)."""
+    return (spec.get("hold_spending") or {}).get(race)
+
+
 def late_table(value, where: str = "late_expand") -> dict[str, dict] | None:
     """A spec's "late_expand" (or selfplay --late-expand's text): {"below": share} (every race the same) or {own race:
     {"below": share}}; for the flag also a number (the share), a JSON object's text or a JSON file's path -> {race:
@@ -318,7 +344,8 @@ def load(path, root: Path | None = None) -> dict:
            "hero_picks": hero_picks(raw.get("hero_picks")), "bias": None,
            "classes": class_table(raw.get("classes"), f"{path}: classes"),
            "build_first": build_table(raw.get("build_first"), f"{path}: build_first"),
-           "late_expand": late_table(raw.get("late_expand"), f"{path}: late_expand")}
+           "late_expand": late_table(raw.get("late_expand"), f"{path}: late_expand"),
+           "hold_spending": hold_table(raw.get("hold_spending"), f"{path}: hold_spending")}
     if "base" in raw:
         if not isinstance(raw["base"], str) or not raw["base"]:
             raise ValueError(f"{path}: \"base\" is a checkpoint's path")

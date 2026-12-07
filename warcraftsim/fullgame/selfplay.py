@@ -3040,6 +3040,12 @@ def play_one(g, obs, cfg: dict, vocab: dict, races: list[str], side: int, opp: d
         if mask is not None:
             bots[s].view.build_first = (int.from_bytes(code.encode("latin-1"), "big"), mask)
             build_first[s] = code
+    # the hold probe (a spec's hold_spending, policyspec.py): before that game time the side's paid orders masked
+    # (View.hold_until, that side's own view)
+    for s, sp in specs.items():
+        sec = policyspec.side_hold(sp, races[s]) if s in bots else None
+        if sec:
+            bots[s].view.hold_until = int(round(sec / cfg["step_seconds"]))
     # the late second mine (a spec's late_expand; --late-expand on every agent side of a training game and the run's
     # current policy's in evaluation, policyspec.side_late): once the side's main runs under its share of a full mine,
     # the harness takes its natural (lateexpand.py: View.late_expand, read by that side's agent alone). Not in GRPO's

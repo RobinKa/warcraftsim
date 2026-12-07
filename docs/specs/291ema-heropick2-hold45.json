@@ -1,0 +1,4 @@
+{"base": "runs/fgself-291/averaged/ema-0000000026968463.pt",
+ "hero_picks": "best-2026-12-02",
+ "hold_spending": 45,
+ "note": "the hold probe (fable-ideas-2026-12-07.md I1 step 0): the control with every paid order masked until second 45 (its own first spending order comes at 12-25 s): what ~25 s of tempo are worth; a probe, not a rule to keep"}

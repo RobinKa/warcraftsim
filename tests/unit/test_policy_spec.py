@@ -826,3 +826,43 @@ def test_play_one_sets_the_build_rule_and_the_class_bias():
     at = body.index("bots[s].view.build_first = (")
     assert body.index("hero_pick[s] = code") < at < body.index("zs: dict[int, dict] = {}")
     assert 'policyspec.bias_pair(vocab, sp["bias"], policyspec.side_classes(sp, races[s]))' in body
+
+
+# ---- the hold probe ("hold_spending"), 2026-12-07 --------------------------------------------------------------------
+
+def test_hold_table_and_load(tmp_path):
+    assert policyspec.hold_table(None) is None and policyspec.hold_table(0) is None and policyspec.hold_table({}) is None
+    assert policyspec.hold_table(45) == {r: 45.0 for r in policyspec.RACES}
+    assert policyspec.hold_table({"human": 30}) == {"human": 30.0}
+    for bad in (-1, 601, "45", True, {"elves": 30}, {"human": 0}):
+        with pytest.raises(ValueError):
+            policyspec.hold_table(bad)
+    ck = _ckpts(tmp_path)
+    s = policyspec.load(_write(tmp_path / "specs" / "h.json", {"base": ck["human"], "hold_spending": 45}))
+    assert policyspec.side_hold(s, "orc") == 45.0
+    old = policyspec.load(_write(tmp_path / "specs" / "o.json", {"base": ck["human"]}))
+    assert old["hold_spending"] is None and policyspec.side_hold(old, "human") is None
+
+
+def test_the_hold_masks_paid_orders_until_its_step(view_path):
+    enc = fx.Encoder(VOCAB, _costs())
+    plain, held = enc.view(0, 1.0, [0, 1]), enc.view(0, 1.0, [0, 1])
+    held.hold_until = 3
+    a = plain.step(_base(), ME, NO_EVENTS, 0)["avail"]
+    b = held.step(_base(), ME, NO_EVENTS, 0)["avail"]
+    c = held.costs_now
+    free = (c[:, 0] <= 0) & (c[:, 1] <= 0)
+    assert np.array_equal(b, a & free) and not b[HFOO] and not b[RHME] and b[0]  # (no order: always)
+    assert (~free).sum() > 0 and b.sum() < a.sum()
+    plain.step(_base(), ME, NO_EVENTS, 1), held.step(_base(), ME, NO_EVENTS, 1)
+    assert np.array_equal(held.step(_base(), ME, NO_EVENTS, 3)["avail"], plain.step(_base(), ME, NO_EVENTS, 3)["avail"])
+
+
+def test_the_hold_on_the_specs_side_alone(monkeypatch, tmp_path):
+    ck = _ckpts(tmp_path)
+    p = str(_write(tmp_path / "specs" / "hold.json", {"base": ck["human"], "hold_spending": {"human": 45}}))
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("human", "human"), vocab=BVOCAB)
+    assert getattr(bots[0].view, "hold_until", None) is None  # (the current policy's side: none)
+    assert bots[1].view.hold_until == 90  # (45 s of 0.5 s steps)
+    ep, bots, asked = _play(monkeypatch, _vs(p), ("orc", "orc"), vocab=BVOCAB)
+    assert getattr(bots[1].view, "hold_until", None) is None  # (a race left out: none)
