@@ -159,7 +159,15 @@ def main(argv: list[str]) -> int:
                     help="the share of launches the current policy plays head to head against an eval checkpoint (each "
                          "both ways round: 0.4 makes ~57%% of the games head to head, 0.6 ~75%%; the most informative "
                          "games for a verdict against a control, as they sit near 0.5)")
+    ap.add_argument("--current-races", default="",
+                    help="the current policy's race in every evaluation launch, comma-separated (e.g. orc: a race "
+                         "specialist's burst; with a router spec as the current, each head-to-head pair's other game, "
+                         "races swapped, is the base against the control, its own baseline); default: any race")
     a = ap.parse_args(argv)
+    from warcraftsim.fullgame import features as fx
+    bad_races = [r for r in a.current_races.split(",") if r and r not in fx.RACES]
+    if bad_races:
+        ap.error(f"--current-races: unknown {bad_races} (one of {', '.join(fx.RACES)})")
     probing = bool(a.probe_plans or a.probe_drills)
     if not a.evals and not probing:
         ap.error("at least one evaluation checkpoint (or --probe-plans, --probe-drills)")
@@ -201,8 +209,10 @@ def main(argv: list[str]) -> int:
     c["eval_checkpoints"] = "[" + ", ".join(f"PosixPath('{e}')" for e in a.evals) + "]"
     c.update(eval_vs=f"{a.vs_share:g}", eval_z="0", eval_heuristic="0", eval_human="0",
              eval_handicap="0.25,0.5", eval_handicap_share="0.4", eval_replay_every="1.5")  # (the handicap ladder: 40% of the AI matchups)
-    for k in ("probe_plans", "probe_vs", "probe_drills", "drill_states"):
+    for k in ("probe_plans", "probe_vs", "probe_drills", "drill_states", "eval_current_races"):
         c.pop(k, None)
+    if a.current_races:  # (evalworker's eval_current_races: selfplay's launch draw, evaluation launches only)
+        c["eval_current_races"] = a.current_races
     if probing:  # (every game the probe's: no head to head, no handicap rungs; replays kept, to watch the siege)
         c.update(eval_vs="0", eval_handicap="", eval_handicap_share="0",
                  **({"probe_plans": a.probe_plans} if a.probe_plans else {}),
@@ -211,6 +221,7 @@ def main(argv: list[str]) -> int:
     (d / "run.json").write_text(json.dumps(r, indent=1))
     (d / "burst.json").write_text(json.dumps({"current": cur, "evals": a.evals,  # (the ratings' name for "current": the
                                               # checkpoint it is, dashboard/ratings.BURST)
+                                              **({"current_races": a.current_races} if a.current_races else {}),
                                               **({"probe": {"plans": a.probe_plans, "vs": a.probe_vs or "current",
                                                             **({"drills": a.probe_drills} if a.probe_drills else {})}}
                                                  if probing else {})}, indent=1))

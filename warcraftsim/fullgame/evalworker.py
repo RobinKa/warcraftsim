@@ -178,6 +178,8 @@ def run_config(run_dir: Path, host: str, games: int, start_update) -> tuple[dict
            "grpo_share": 0.0, "grpo_group": 4, "grpo_branch": [60.0, 480.0],  # (evaluation games never branch)
            "eval_map": "", "eval_costs": None,  # (its map is the evaluation games' already: --eval-map)
            "eval_vs": num("eval_vs", 0.0),  # (--eval-vs: the current policy against a listed checkpoint)
+           # (burst_prep --current-races: the current policy's race in every evaluation launch; [] any)
+           "eval_current_races": [r for r in str(c.get("eval_current_races") or "").split(",") if r],
            "eval_handicap": [float(x) for x in str(c.get("eval_handicap") or "").split(",") if x.strip()],  # (the
            "eval_handicap_share": num("eval_handicap_share", 0.0),  # handicap ladder: --eval-handicap)
            "eval_replay_every": num("eval_replay_every", 0.0),  # (--eval-replay-every: replays for the Replays page)

@@ -1915,6 +1915,10 @@ def game_loop(wid: int, k: int, cfg: dict, infer: Inference, out_q, stop, render
             races[side] = rng.choices(names, weights)[0]
             if cfg["mirror"]:
                 races[1 - side] = races[side]
+        if evaluating and cfg.get("eval_current_races"):  # (burst_prep --current-races: a race specialist's burst; a
+            races[side] = rng.choice(cfg["eval_current_races"])  # head-to-head pair's second game swaps the races, below)
+            if cfg["mirror"]:
+                races[1 - side] = races[side]
         ai = _choose(rng, spec["launch"])  # {"kind": "agents"} or {"kind": "ai", "difficulty"[, "delay"]}
         # --drills fortress (drills.py): --drill-share of the training launches are drills, whatever the league drew: the
         # learner's side an attacker race (drawn evenly), the other undead, the opponent the league's draw over itself and

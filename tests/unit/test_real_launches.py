@@ -105,3 +105,27 @@ def test_remote_actors_get_the_real_games_strategies(tmp_path):
     assert cfg["eval_z_pool"] == str(tmp_path / "eval_z_pool.json") and cfg["z_pool"] == str(tmp_path / "z_pool.json")
     hello["files"].pop("eval_z_pool")
     assert remoteactor.actor_settings(hello, a, tmp_path, b"k", 0)["eval_z_pool"] == ""
+
+
+def test_current_races_fix_the_current_policys_race_in_evaluation(tmp_path, monkeypatch):
+    """burst_prep --current-races (evalworker's eval_current_races): every evaluation launch's current policy plays a
+    listed race; a head-to-head pair's second game swaps the races (with a router current, the base's baseline)."""
+    from warcraftsim.runtime import instance
+    cfg = _cfg(tmp_path, races=["human", "orc", "undead", "nightelf"], eval_map="", eval_costs=None,
+               eval_vs=1.0, eval_checkpoints=["ctrl.pt"], eval_current_races=["orc"], eval_fallback=0)
+    (tmp_path / "league_spec.json").write_text(json.dumps({"launch": [{"kind": "agents", "p": 1.0}],
+                                                           "agents": [{"kind": "self", "name": "self", "p": 1.0}]}))
+    seen, stop = [], threading.Event()
+
+    def play_one(g, obs, cfg_, vocab, races, side, opp, infer, out_q, wid, record=False, train=True, grpo=None):
+        seen.append((list(races), side))
+        if len(seen) >= 12:
+            stop.set()
+        return {}
+
+    monkeypatch.setattr(instance, "GameInstance", _Game)
+    monkeypatch.setattr(selfplay, "play_one", play_one)
+    selfplay.game_loop(0, 1, cfg, None, None, stop, None)  # (k = games_per_actor: an evaluation slot)
+    assert len(seen) == 12
+    for (first, side), (second, side2) in zip(seen[::2], seen[1::2]):
+        assert side == side2 and first[side] == "orc" and second == [first[1], first[0]]

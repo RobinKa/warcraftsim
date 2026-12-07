@@ -1,0 +1,3 @@
+{"base": "runs/fgself-302/averaged/ema-0000000026968496.pt",
+ "hero_picks": "best-2026-12-02",
+ "note": "the null fork 302's EMA (291's EMA trained 27M more, recipe unchanged; -21 +-10 vs its start) with the hero rule: the second burst opponent beside the control (2026-12-07)"}
