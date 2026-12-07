@@ -35,6 +35,7 @@ since: the first-hero rule.
 | late second mine R1, unfixed (burst-aa) | rule (play time) | 0.485 ±0.014 (1,163 h2h): built few halls, moved no workers | fixed (086028a), to re-test |
 | late second mine R1, fixed (burst-r1s) | rule (play time) | **-6 ±10** (0.491 ±0.014, 1,173 h2h): asked on 68 of 1,462 sides, 7 halls done, workers moved 4, 2,530 gold (medians) | not kept: fires too rarely to matter |
 | 299 continued to 54M (burst-299b) | act-EMA half-life 7M, longer horizon | **-6 ±15** vs the control (0.492 ±0.021, 526 h2h); -14 ±15 vs the null's EMA (0.480, 525 h2h) | not kept: holds the start's level at 27M and 54M, no climb; act-EMA line closed |
+| 303 (R4) | no balance tax between agents (`--win-balance 0 --balance-step 0`) | **-34 ±15** vs the control (0.451 ±0.021, 524 h2h); -13 ±14 vs the null's EMA (0.481, 558 h2h) | not kept: the weak cells did not move (human vs undead 0.08, orc vs night elf 0.11-0.19, orc vs undead 0.16-0.21, ±0.05-0.08) |
 | soup of the 291 line's 8 EMAs (burst-r1s) | weight average (R8) | **+3 ±9** (0.504 ±0.013, 1,254 h2h) | level: the mean of drifting forks cancels their drift (-10 to -21 each) but does not climb |
 
 ## Reading
